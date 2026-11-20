@@ -20,7 +20,10 @@ class MinerOrchestrator:
         self.events = EventBus()
         self.twitch = TwitchMiner(self.config, self.events)
         self.kick = KickMiner(self.config, self.events)
+        self._notified_campaigns: set[str] = set()
+        self._notified_auth_expired: set[str] = set()
         self.events.set_webhook_callback(self._send_discord_webhook)
+        self.events.set_alert_callback(self._send_discord_alert)
 
     async def start(self) -> None:
         self.events.log("Starting Unified Twitch & Kick Drops Miner...", platform="system")
@@ -82,6 +85,60 @@ class MinerOrchestrator:
                     return False, f"Discord returned HTTP {resp.status}"
         except Exception as e:
             return False, str(e)
+
+    def clear_auth_alert(self, platform: str) -> None:
+        self._notified_auth_expired.discard(platform.lower())
+
+    async def _send_discord_alert(self, event_type: str, data: dict[str, Any]) -> None:
+        if event_type == "auth_restored":
+            plat = str(data.get("platform", "")).lower()
+            if plat:
+                self.clear_auth_alert(plat)
+            return
+
+        webhook_url = self.config.discord_webhook_url.strip()
+        if not webhook_url:
+            return
+
+        embed: Optional[dict[str, Any]] = None
+        if event_type == "auth_expired":
+            plat = str(data.get("platform", "")).lower()
+            if not plat or plat in self._notified_auth_expired:
+                return
+            self._notified_auth_expired.add(plat)
+            embed = {
+                "title": f"⚠️ {plat.upper()} Session Expired",
+                "description": (
+                    f"Your **{plat.upper()}** authentication session expired or was revoked.\n"
+                    f"Please open the Drops Miner Web UI and re-link your {plat.upper()} account to resume mining."
+                ),
+                "color": 0xEF4444,
+            }
+        elif event_type == "campaign_completed":
+            cid = str(data.get("campaign_id") or data.get("campaign_name") or "")
+            if not cid or cid in self._notified_campaigns:
+                return
+            self._notified_campaigns.add(cid)
+            plat_str = str(data.get("platform", "")).upper()
+            embed = {
+                "title": f"🏆 {plat_str} Campaign Completed!",
+                "description": (
+                    f"**Campaign:** {data.get('campaign_name')}\n"
+                    f"**Game:** {data.get('game_name')}"
+                ),
+                "color": 0x10B981,
+            }
+            if data.get("image_url"):
+                embed["thumbnail"] = {"url": data["image_url"]}
+
+        if not embed:
+            return
+
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+                await session.post(webhook_url, json={"embeds": [embed]})
+        except Exception as e:
+            self.events.log(f"Discord alert webhook failed: {e}", platform="system", level="warn")
 
     def get_full_status(self) -> dict[str, Any]:
         return {

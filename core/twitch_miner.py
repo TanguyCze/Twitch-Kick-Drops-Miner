@@ -377,6 +377,8 @@ class TwitchMiner:
         self._wake_event = asyncio.Event()
         self._last_inventory_fetch: float = 0.0
         self._last_channel_check: float = 0.0
+        self._pinned_channel: Optional[ChannelInfo] = None
+        self._auth_recheck_lock = asyncio.Lock()
 
     def _emit_state(self) -> None:
         self.state.enabled = self.config.twitch_enabled
@@ -451,6 +453,7 @@ class TwitchMiner:
                     self.state.user_id = creds["user_id"]
                     self.state.username = creds["username"]
                     self.state.auth_flow = None
+                    self.events.emit("auth_restored", {"platform": "twitch"})
                     self._emit_state()
                     return True
                 elif resp.status == 401:
@@ -458,11 +461,17 @@ class TwitchMiner:
                     creds["access_token"] = ""
                     self.config.save_credentials()
                     self.state.authenticated = False
+                    self.events.emit("auth_expired", {"platform": "twitch"})
                     self._emit_state()
                     return False
         except Exception as e:
             self.events.log(f"Error validating Twitch token: {e}", platform="twitch", level="warn")
         return self.state.authenticated
+
+    async def _handle_auth_failure(self) -> None:
+        async with self._auth_recheck_lock:
+            if self.state.authenticated:
+                await self.validate_auth()
 
     async def start_device_login(self) -> dict[str, Any]:
         """Initiates Twitch OAuth2 Device Code flow and starts background polling."""
@@ -578,6 +587,8 @@ class TwitchMiner:
         self.state.username = ""
         self.state.user_id = ""
         self.state.watching_channel = None
+        self._pinned_channel = None
+        self._current_campaign_id = None
         self.state.active_campaign = None
         self.state.active_drop = None
         self.state.status = MinerStatus.AUTH_REQUIRED
@@ -633,10 +644,19 @@ class TwitchMiner:
                         headers=self._gql_headers(),
                         proxy=self.config.proxy or None,
                     ) as resp:
+                        if resp.status == 401:
+                            await self._handle_auth_failure()
+                            return {}
                         if resp.status >= 500:
                             await asyncio.sleep(2 * (attempt + 1))
                             continue
                         data = await resp.json()
+                        if (
+                            isinstance(data, dict)
+                            and "invalid oauth token" in str(data.get("message") or "").lower()
+                        ):
+                            await self._handle_auth_failure()
+                            return {}
                         if self._has_persisted_query_not_found(data):
                             inline_ops = self._convert_to_inline_gql(current_ops)
                             if inline_ops is not None:
@@ -996,6 +1016,7 @@ class TwitchMiner:
                     b_names: list[str] = []
                     b_img = ""
                     b_ids: list[str] = []
+                    b_types: list[str] = []
                     for edge in benefits:
                         b_node = (edge or {}).get("benefit") or {}
                         if b_node.get("name"):
@@ -1004,6 +1025,17 @@ class TwitchMiner:
                             b_img = str(b_node["imageAssetURL"])
                         if b_node.get("id"):
                             b_ids.append(str(b_node["id"]))
+                        if b_node.get("distributionType"):
+                            b_types.append(str(b_node["distributionType"]).upper())
+
+                    if not self.config.enable_badges_emotes and b_types:
+                        if all(
+                            t in ("BADGE", "EMOTE", "CHAT_BADGE")
+                            or "BADGE" in t
+                            or "EMOTE" in t
+                            for t in b_types
+                        ):
+                            continue
 
                     reward_name = ", ".join(b_names) if b_names else str(d_raw.get("name") or "Drop Reward")
 
@@ -1226,6 +1258,18 @@ class TwitchMiner:
                 self.events.emit("claim", rec.model_dump(mode="json"))
                 self.events.emit("campaigns_updated", {"platform": "twitch"})
                 self._emit_state()
+                camp = self._campaigns_by_id.get(drop.campaign_id)
+                if camp and camp.finished:
+                    self.events.emit(
+                        "campaign_completed",
+                        {
+                            "platform": "twitch",
+                            "campaign_id": camp.id,
+                            "campaign_name": camp.name,
+                            "game_name": camp.game_name,
+                            "image_url": camp.image_url,
+                        },
+                    )
                 return True
         except Exception as e:
             self.events.log(f"Error claiming Twitch drop {drop.name}: {e}", platform="twitch", level="warn")
@@ -1756,6 +1800,21 @@ class TwitchMiner:
                     target_camp = camp
                     break
 
+        # 4. If manually pinned to a channel outside the priority list, match any active campaign
+        if (
+            target_camp is None
+            and self._pinned_channel is not None
+            and self._pinned_channel.username.lower() == ch.username.lower()
+        ):
+            for camp in self.campaigns:
+                if not camp.finished and camp.is_active_time:
+                    if any(
+                        ac.username.lower() == ch.username.lower()
+                        for ac in camp.allowed_channels
+                    ) or (camp.game_name and ch.game_name and camp.game_name.lower() == ch.game_name.lower()):
+                        target_camp = camp
+                        break
+
         if target_camp:
             active_d = target_camp.active_drop
             self.state.active_campaign = {
@@ -1780,6 +1839,36 @@ class TwitchMiner:
         self._emit_state()
 
     async def select_best_channel(self) -> Optional[ tuple[ChannelInfo, Optional[DropCampaign], Optional[ManualQueueItem]] ]:
+        # 0. Pinned manual channel switch
+        if self._pinned_channel is not None:
+            live_pin = await self.check_channel_live(self._pinned_channel.username)
+            if live_pin and live_pin.is_live:
+                self._pinned_channel = live_pin
+                pinned_camp: Optional[DropCampaign] = None
+                for c in self.campaigns:
+                    if not c.finished and c.is_active_time:
+                        if any(
+                            ac.username.lower() == live_pin.username.lower()
+                            for ac in c.allowed_channels
+                        ):
+                            pinned_camp = c
+                            break
+                if pinned_camp is None:
+                    for c in self.campaigns:
+                        if not c.finished and c.is_active_time and (
+                            c.game_name.lower() == live_pin.game_name.lower()
+                            or c.game_name.lower() == "special events"
+                        ):
+                            pinned_camp = c
+                            break
+                return live_pin, pinned_camp, None
+            else:
+                self.events.log(
+                    f"Pinned Twitch channel {self._pinned_channel.display_name} went offline, resuming automatic selection.",
+                    platform="twitch",
+                )
+                self._pinned_channel = None
+
         strict_twitch = (
             self.config.twitch_priority_only
             or self.config.priority_mode == PriorityMode.PRIORITY_ONLY
@@ -1821,18 +1910,22 @@ class TwitchMiner:
 
     async def _pubsub_loop(self) -> None:
         """Maintains a Twitch PubSub WebSocket connection for instant drop progress and claim events."""
+        backoff = 10
         while self._running:
             if not self.config.twitch_enabled or not self.state.authenticated or not self.state.user_id:
+                backoff = 10
                 await asyncio.sleep(5)
                 continue
 
             session = await self.get_session()
+            connected_at = time.time()
             try:
                 async with session.ws_connect(
                     "wss://pubsub-edge.twitch.tv/v1",
                     heartbeat=30.0,
                     proxy=self.config.proxy or None,
                 ) as ws:
+                    connected_at = time.time()
                     uid = self.state.user_id
                     token = self.config.credentials["twitch"].get("access_token", "")
                     topics = [
@@ -1867,6 +1960,10 @@ class TwitchMiner:
                             continue
 
                         payload = json.loads(msg.data)
+                        if payload.get("type") == "RESPONSE":
+                            if payload.get("error"):
+                                break
+                            continue
                         if payload.get("type") == "RECONNECT":
                             break
                         if payload.get("type") != "MESSAGE":
@@ -1908,7 +2005,13 @@ class TwitchMiner:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                await asyncio.sleep(10)
+                pass
+
+            if time.time() - connected_at > 60:
+                backoff = 10
+            else:
+                backoff = min(300, backoff * 2)
+            await asyncio.sleep(backoff)
 
     def wake(self) -> None:
         self._last_channel_check = 0.0
@@ -1918,11 +2021,27 @@ class TwitchMiner:
         ch = await self.check_channel_live(username)
         if not ch or not ch.is_live:
             return False
+        self._pinned_channel = ch
         self.state.watching_channel = ch
         self.state.status = MinerStatus.WATCHING
         self.state.status_message = f"Watching {ch.display_name} ({ch.game_name})"
+        matched_camp = next(
+            (
+                c
+                for c in self.campaigns
+                if not c.finished
+                and c.is_active_time
+                and (
+                    any(ac.username.lower() == ch.username.lower() for ac in c.allowed_channels)
+                    or (c.game_name and ch.game_name and c.game_name.lower() == ch.game_name.lower())
+                )
+            ),
+            None,
+        )
+        self._current_campaign_id = matched_camp.id if matched_camp else None
         self._update_active_drop_state()
         self.events.log(f"Switched Twitch channel to {ch.display_name} ({ch.game_name})", platform="twitch")
+        self.wake()
         return True
 
     async def start(self) -> None:

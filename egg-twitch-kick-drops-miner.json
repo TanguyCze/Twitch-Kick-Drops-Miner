@@ -89,6 +89,16 @@
             "user_editable": true,
             "rules": "required|string|in:debug,info,warning,error",
             "field_type": "text"
+        },
+        {
+            "name": "Web UI Password",
+            "description": "Optional password to protect the Web Dashboard & API (leave empty to disable).",
+            "env_variable": "WEB_PASSWORD",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string",
+            "field_type": "text"
         }
     ]
 }

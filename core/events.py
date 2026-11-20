@@ -16,11 +16,17 @@ class EventBus:
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._logs: deque[dict[str, Any]] = deque(maxlen=max_logs)
         self._webhook_callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]] | None = None
+        self._alert_callback: Callable[[str, dict[str, Any]], Coroutine[Any, Any, None]] | None = None
 
     def set_webhook_callback(
         self, cb: Callable[[dict[str, Any]], Coroutine[Any, Any, None]]
     ) -> None:
         self._webhook_callback = cb
+
+    def set_alert_callback(
+        self, cb: Callable[[str, dict[str, Any]], Coroutine[Any, Any, None]]
+    ) -> None:
+        self._alert_callback = cb
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
@@ -80,5 +86,12 @@ class EventBus:
             try:
                 loop = asyncio.get_running_loop()
                 loop.create_task(self._webhook_callback(data))
+            except RuntimeError:
+                pass
+
+        if event_type in ("auth_expired", "auth_restored", "campaign_completed") and self._alert_callback is not None:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._alert_callback(event_type, data))
             except RuntimeError:
                 pass

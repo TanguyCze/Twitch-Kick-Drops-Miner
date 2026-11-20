@@ -84,6 +84,9 @@
         <button onclick="openModal('settings-modal')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
           ⚙️ Settings
         </button>
+        <button onclick="webLogout()" id="btn-web-logout" class="hidden px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-950/60 hover:bg-rose-900/60 text-rose-300 border border-rose-800/40 transition" title="Lock Dashboard">
+          🔒 Lock
+        </button>
       </div>
     </div>
   </header>
@@ -671,6 +674,19 @@
     let campaignFilters = { platform: 'all', status: 'active' };
     let logFilter = 'all';
 
+    function escHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function escAttrJs(s) {
+      return escHtml(JSON.stringify(String(s ?? '')));
+    }
+
     function showToast(msg, type = 'info') {
       const box = document.getElementById('toast-box');
       const el = document.createElement('div');
@@ -774,14 +790,14 @@
             <div class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0"></div>
             <div class="min-w-0">
               <div class="flex items-center gap-2">
-                <a href="${ch.url}" target="_blank" class="font-bold text-sm text-white hover:underline truncate">${ch.display_name}</a>
+                <a href="${escHtml(ch.url)}" target="_blank" class="font-bold text-sm text-white hover:underline truncate">${escHtml(ch.display_name)}</a>
                 <span class="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">👁️ ${(ch.viewers || 0).toLocaleString()}</span>
                 ${ch.acl_based ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300">ACL</span>' : ''}
               </div>
-              <div class="text-xs ${accent} font-medium truncate">${ch.game_name || 'Live Stream'}</div>
+              <div class="text-xs ${accent} font-medium truncate">${escHtml(ch.game_name || 'Live Stream')}</div>
             </div>
           </div>
-          <a href="${ch.url}" target="_blank" class="text-xs px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0">Open ↗</a>
+          <a href="${escHtml(ch.url)}" target="_blank" class="text-xs px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0">Open ↗</a>
         `;
       } else {
         chBox.innerHTML = `<div class="text-xs text-slate-500 py-1.5">No stream currently active</div>`;
@@ -807,23 +823,23 @@
         etaEl.innerText = `${drop.remaining_minutes}m remaining`;
         dropBox.innerHTML = `
           <div class="flex items-center gap-3">
-            ${drop.image_url ? `<img src="${drop.image_url}" class="w-11 h-11 rounded-lg object-cover bg-slate-900 border border-slate-700 shrink-0" />` : ''}
+            ${drop.image_url ? `<img src="${escHtml(drop.image_url)}" class="w-11 h-11 rounded-lg object-cover bg-slate-900 border border-slate-700 shrink-0" />` : ''}
             <div class="flex-1 min-w-0 space-y-1.5">
               <div class="flex items-center justify-between text-xs">
-                <span class="font-bold text-white truncate">${drop.name}</span>
+                <span class="font-bold text-white truncate">${escHtml(drop.name)}</span>
                 <span class="font-mono text-slate-300 shrink-0">${drop.current_minutes}/${drop.required_minutes}m (${drop.progress_percent}%)</span>
               </div>
               <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
-                <div class="${barColor} h-full transition-all duration-500" style="width: ${drop.progress_percent}%"></div>
+                <div class="${barColor} h-full transition-all duration-500" style="width: ${Number(drop.progress_percent) || 0}%"></div>
               </div>
-              <div class="text-[11px] text-slate-400 truncate">Campaign: ${camp ? camp.name : ''}</div>
+              <div class="text-[11px] text-slate-400 truncate">Campaign: ${camp ? escHtml(camp.name) : ''}</div>
             </div>
           </div>
         `;
       } else if (camp) {
         etaEl.innerText = `${camp.overall_progress}% overall`;
         dropBox.innerHTML = `
-          <div class="text-xs text-slate-300 font-medium">${camp.name} (${camp.game_name})</div>
+          <div class="text-xs text-slate-300 font-medium">${escHtml(camp.name)} (${escHtml(camp.game_name)})</div>
           <div class="text-[11px] text-slate-500 mt-1">All timed drops in this campaign are either claimed or awaiting progress sync.</div>
         `;
       } else {
@@ -857,6 +873,8 @@
       if (tPrioOnly) tPrioOnly.checked = Boolean(cfg.twitch_priority_only);
       const kPrioOnly = document.getElementById('toggle-kick-prio-only');
       if (kPrioOnly) kPrioOnly.checked = cfg.kick_priority_only !== undefined ? Boolean(cfg.kick_priority_only) : true;
+      const logoutBtn = document.getElementById('btn-web-logout');
+      if (logoutBtn) logoutBtn.classList.toggle('hidden', !Boolean(appState.web_auth_enabled));
 
       renderLogs();
       renderClaims();
@@ -880,7 +898,7 @@
           : l.category === 'claim'
           ? 'text-emerald-300 font-bold'
           : 'text-slate-300';
-        return `<div class="flex gap-2 leading-relaxed"><span class="text-slate-600 shrink-0">${time}</span><span class="${badgeColor} font-bold shrink-0">[${(l.platform || 'sys').toUpperCase()}]</span><span class="${msgColor} break-all">${l.message}</span></div>`;
+        return `<div class="flex gap-2 leading-relaxed"><span class="text-slate-600 shrink-0">${escHtml(time)}</span><span class="${badgeColor} font-bold shrink-0">[${escHtml((l.platform || 'sys').toUpperCase())}]</span><span class="${msgColor} break-all">${escHtml(l.message)}</span></div>`;
       }).join('');
 
       document.getElementById('dashboard-log-box').innerHTML = html || '<div class="text-slate-600">No logs yet...</div>';
@@ -897,14 +915,14 @@
         const time = new Date(c.claimed_at).toLocaleString();
         return `
           <div class="flex items-center gap-3 bg-slate-950/80 border border-slate-800/90 p-2.5 rounded-xl">
-            ${c.image_url ? `<img src="${c.image_url}" class="w-10 h-10 rounded-lg object-cover bg-slate-900 shrink-0" />` : '<div class="w-10 h-10 rounded-lg bg-slate-800 flex items-center justify-center">🎁</div>'}
+            ${c.image_url ? `<img src="${escHtml(c.image_url)}" class="w-10 h-10 rounded-lg object-cover bg-slate-900 shrink-0" />` : '<div class="w-10 h-10 rounded-lg bg-slate-800 flex items-center justify-center">🎁</div>'}
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5">
                 ${pill}
-                <span class="font-bold text-xs text-white truncate">${c.reward_name}</span>
+                <span class="font-bold text-xs text-white truncate">${escHtml(c.reward_name)}</span>
               </div>
-              <div class="text-[11px] text-slate-400 truncate">${c.game_name} • ${c.campaign_name}</div>
-              <div class="text-[10px] text-slate-500">${time}</div>
+              <div class="text-[11px] text-slate-400 truncate">${escHtml(c.game_name)} • ${escHtml(c.campaign_name)}</div>
+              <div class="text-[10px] text-slate-500">${escHtml(time)}</div>
             </div>
           </div>
         `;
@@ -925,15 +943,15 @@
           <div class="flex items-center justify-between bg-slate-950/80 border border-slate-800 px-3 py-2 rounded-xl text-xs">
             <div class="flex items-center gap-2 truncate">
               <span class="font-mono text-slate-500 font-bold">#${idx + 1}</span>
-              <span class="font-semibold text-white truncate">${g}</span>
+              <span class="font-semibold text-white truncate">${escHtml(g)}</span>
             </div>
             <div class="flex items-center gap-1 shrink-0">
               ${platform !== 'exclude' ? `
-                <button onclick="modifyPriorityGame('${platform}', '${g.replace(/'/g, "\\'")}', 'top')" class="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-slate-300" title="Move to #1">⏫</button>
-                <button onclick="modifyPriorityGame('${platform}', '${g.replace(/'/g, "\\'")}', 'up')" class="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-slate-300" title="Move Up">▲</button>
-                <button onclick="modifyPriorityGame('${platform}', '${g.replace(/'/g, "\\'")}', 'down')" class="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-slate-300" title="Move Down">▼</button>
+                <button onclick="modifyPriorityGame(${escAttrJs(platform)}, ${escAttrJs(g)}, 'top')" class="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-slate-300" title="Move to #1">⏫</button>
+                <button onclick="modifyPriorityGame(${escAttrJs(platform)}, ${escAttrJs(g)}, 'up')" class="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-slate-300" title="Move Up">▲</button>
+                <button onclick="modifyPriorityGame(${escAttrJs(platform)}, ${escAttrJs(g)}, 'down')" class="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 rounded text-slate-300" title="Move Down">▼</button>
               ` : ''}
-              <button onclick="modifyPriorityGame('${platform}', '${g.replace(/'/g, "\\'")}', 'remove')" class="px-1.5 py-0.5 bg-rose-950/60 hover:bg-rose-900 text-rose-300 rounded" title="Remove">✕</button>
+              <button onclick="modifyPriorityGame(${escAttrJs(platform)}, ${escAttrJs(g)}, 'remove')" class="px-1.5 py-0.5 bg-rose-950/60 hover:bg-rose-900 text-rose-300 rounded" title="Remove">✕</button>
             </div>
           </div>
         `).join('');
@@ -944,8 +962,8 @@
       document.getElementById('list-exclude-games').innerHTML = renderPrio('exclude', cfg.excluded_games || []);
 
       // Populate autocomplete datalists
-      const tGames = (appState.available_games?.twitch || []).map(g => `<option value="${g}">`).join('');
-      const kGames = (appState.available_games?.kick || []).map(g => `<option value="${g}">`).join('');
+      const tGames = (appState.available_games?.twitch || []).map(g => `<option value="${escHtml(g)}">`).join('');
+      const kGames = (appState.available_games?.kick || []).map(g => `<option value="${escHtml(g)}">`).join('');
       document.getElementById('datalist-twitch-games').innerHTML = tGames;
       document.getElementById('datalist-kick-games').innerHTML = kGames;
     }
@@ -974,15 +992,15 @@
             <div class="flex items-center gap-2.5 min-w-0">
               <span class="font-mono text-slate-500 font-bold">#${idx + 1}</span>
               ${platBadge}
-              <a href="${item.url}" target="_blank" class="font-bold text-white hover:underline truncate">${item.username}</a>
-              ${item.game_name ? `<span class="text-slate-400">(${item.game_name})</span>` : ''}
+              <a href="${escHtml(item.url)}" target="_blank" class="font-bold text-white hover:underline truncate">${escHtml(item.username)}</a>
+              ${item.game_name ? `<span class="text-slate-400">(${escHtml(item.game_name)})</span>` : ''}
               ${statusBadge}
             </div>
             <div class="flex items-center gap-3">
               <span class="font-mono text-slate-300">${targetText}</span>
-              <button onclick="switchChannelTo('${item.platform}', '${item.username}')" class="px-2.5 py-1 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 rounded-lg font-semibold">▶ Watch Now</button>
-              ${item.finished ? `<button onclick="resetQueueItem('${item.id}')" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg">↺ Reset</button>` : ''}
-              <button onclick="deleteQueueItem('${item.id}')" class="px-2 py-1 bg-rose-950/60 hover:bg-rose-900 text-rose-300 rounded-lg">✕</button>
+              <button onclick="switchChannelTo(${escAttrJs(item.platform)}, ${escAttrJs(item.username)})" class="px-2.5 py-1 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 rounded-lg font-semibold">▶ Watch Now</button>
+              ${item.finished ? `<button onclick="resetQueueItem(${escAttrJs(item.id)})" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg">↺ Reset</button>` : ''}
+              <button onclick="deleteQueueItem(${escAttrJs(item.id)})" class="px-2 py-1 bg-rose-950/60 hover:bg-rose-900 text-rose-300 rounded-lg">✕</button>
             </div>
           </div>
         `;
@@ -1098,7 +1116,6 @@
           ? (tPrio.includes(gLow) || tPrio.includes(cLow))
           : (kPrio.includes(gLow) || kPrio.includes(cLow));
         const isExcluded = exList.includes(gLow) || exList.includes(cLow);
-        const safeGame = (c.game_name || '').replace(/'/g, "\\'");
         const prioAction = isPrioritized ? 'remove' : 'top';
         const prioBtnClass = isPrioritized
           ? 'bg-amber-500/25 hover:bg-amber-500/40 text-amber-300 border border-amber-500/40 font-semibold'
@@ -1116,20 +1133,20 @@
           const barColor = d.is_claimed ? 'bg-emerald-500' : (isTwitch ? 'bg-twitch' : 'bg-kick');
           return `
             <div class="flex items-center gap-3 bg-slate-950/80 border border-slate-800/80 p-2.5 rounded-xl ${d.locked ? 'opacity-60' : ''}">
-              ${d.image_url ? `<img src="${d.image_url}" class="w-10 h-10 rounded-lg object-cover bg-slate-900 shrink-0" />` : '<div class="w-10 h-10 rounded-lg bg-slate-900 flex items-center justify-center">🎁</div>'}
+              ${d.image_url ? `<img src="${escHtml(d.image_url)}" class="w-10 h-10 rounded-lg object-cover bg-slate-900 shrink-0" />` : '<div class="w-10 h-10 rounded-lg bg-slate-900 flex items-center justify-center">🎁</div>'}
               <div class="flex-1 min-w-0 space-y-1">
                 <div class="flex items-center justify-between text-xs gap-1">
-                  <span class="font-semibold text-white truncate">${d.locked ? '🔒 ' : ''}${d.name}</span>
+                  <span class="font-semibold text-white truncate">${d.locked ? '🔒 ' : ''}${escHtml(d.name)}</span>
                   <span class="font-mono text-[11px] text-slate-400 shrink-0">${d.current_minutes}/${d.required_minutes}m (${d.progress_percent}%)</span>
                 </div>
                 <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                  <div class="${barColor} h-full" style="width: ${d.progress_percent}%"></div>
+                  <div class="${barColor} h-full" style="width: ${Number(d.progress_percent) || 0}%"></div>
                 </div>
               </div>
               ${d.is_claimed
                 ? '<span class="text-[10px] px-2 py-1 rounded bg-emerald-500/20 text-emerald-300 font-bold shrink-0">✓ Claimed</span>'
                 : d.can_claim
-                ? `<button onclick="claimSingleDrop('${c.platform}', '${c.id}', '${d.id}')" class="text-xs px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold shrink-0">Claim!</button>`
+                ? `<button onclick="claimSingleDrop(${escAttrJs(c.platform)}, ${escAttrJs(c.id)}, ${escAttrJs(d.id)})" class="text-xs px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold shrink-0">Claim!</button>`
                 : d.locked
                 ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0" title="Requires previous drop tier to be claimed first">Locked</span>'
                 : ''}
@@ -1138,8 +1155,8 @@
         }).join('');
 
         const channelsHtml = (c.allowed_channels || []).slice(0, 6).map(ch => `
-          <button onclick="switchChannelTo('${c.platform}', '${ch.username}')" class="text-[11px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
-            📺 ${ch.display_name}
+          <button onclick="switchChannelTo(${escAttrJs(c.platform)}, ${escAttrJs(ch.username)})" class="text-[11px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
+            📺 ${escHtml(ch.display_name)}
           </button>
         `).join('');
 
@@ -1148,30 +1165,30 @@
             <div class="space-y-3">
               <div class="flex items-start justify-between gap-3">
                 <div class="flex items-center gap-3 min-w-0">
-                  ${c.image_url ? `<img src="${c.image_url}" class="w-12 h-14 rounded-lg object-cover bg-slate-950 border border-slate-800 shrink-0" />` : ''}
+                  ${c.image_url ? `<img src="${escHtml(c.image_url)}" class="w-12 h-14 rounded-lg object-cover bg-slate-950 border border-slate-800 shrink-0" />` : ''}
                   <div class="min-w-0">
                     <div class="flex items-center gap-1.5 flex-wrap">
                       ${badge}
-                      <span class="font-bold text-sm text-white truncate">${c.game_name}</span>
+                      <span class="font-bold text-sm text-white truncate">${escHtml(c.game_name)}</span>
                       ${isPrioritized ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">★ Priority</span>' : ''}
                       ${isExcluded ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold">🚫 Excluded</span>' : ''}
                     </div>
-                    <div class="text-xs text-slate-300 truncate mt-0.5">${c.name}</div>
+                    <div class="text-xs text-slate-300 truncate mt-0.5">${escHtml(c.name)}</div>
                     <div class="flex items-center gap-2 text-[11px] text-slate-500 mt-0.5 flex-wrap">
-                      <span>${c.ends_at ? `Ends: ${new Date(c.ends_at).toLocaleDateString()} ${new Date(c.ends_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}` : 'Active Campaign'}</span>
-                      ${timeInfo ? `<span class="px-1.5 py-0.5 rounded ${timeInfo.urgent ? 'bg-amber-500/20 text-amber-300 font-semibold' : 'bg-slate-800 text-slate-300'}">${timeInfo.text}</span>` : ''}
+                      <span>${c.ends_at ? `Ends: ${escHtml(new Date(c.ends_at).toLocaleDateString())} ${escHtml(new Date(c.ends_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}))}` : 'Active Campaign'}</span>
+                      ${timeInfo ? `<span class="px-1.5 py-0.5 rounded ${timeInfo.urgent ? 'bg-amber-500/20 text-amber-300 font-semibold' : 'bg-slate-800 text-slate-300'}">${escHtml(timeInfo.text)}</span>` : ''}
                       ${unfinishable ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-semibold" title="Not enough time left before campaign ends to finish remaining drop">⚠️ Unfinishable</span>' : ''}
-                      ${c.account_link_url ? `<a href="${c.account_link_url}" target="_blank" class="text-indigo-400 hover:underline font-medium">🔗 Link Account ↗</a>` : ''}
+                      ${c.account_link_url ? `<a href="${escHtml(c.account_link_url)}" target="_blank" class="text-indigo-400 hover:underline font-medium">🔗 Link Account ↗</a>` : ''}
                     </div>
                   </div>
                 </div>
                 <div class="flex flex-col items-end gap-1.5 shrink-0">
-                  <button onclick="queueCampaign('${c.platform}', '${c.id}')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white transition">
+                  <button onclick="queueCampaign(${escAttrJs(c.platform)}, ${escAttrJs(c.id)})" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white transition">
                     ⚡ Mine / Queue
                   </button>
                   <div class="flex gap-1">
-                    <button onclick="modifyPriorityGame('${c.platform}', '${safeGame}', '${prioAction}')" class="text-[11px] px-2 py-0.5 rounded ${prioBtnClass} transition" title="${isPrioritized ? 'Remove from Priority Queue' : 'Add to Priority Queue'}">${prioBtnLabel}</button>
-                    <button onclick="modifyPriorityGame('exclude', '${safeGame}', '${exAction}')" class="text-[11px] px-2 py-0.5 rounded ${exBtnClass} transition" title="${isExcluded ? 'Unblock Game' : 'Exclude Game'}">🚫</button>
+                    <button onclick="modifyPriorityGame(${escAttrJs(c.platform)}, ${escAttrJs(c.game_name)}, ${escAttrJs(prioAction)})" class="text-[11px] px-2 py-0.5 rounded ${prioBtnClass} transition" title="${isPrioritized ? 'Remove from Priority Queue' : 'Add to Priority Queue'}">${prioBtnLabel}</button>
+                    <button onclick="modifyPriorityGame('exclude', ${escAttrJs(c.game_name)}, ${escAttrJs(exAction)})" class="text-[11px] px-2 py-0.5 rounded ${exBtnClass} transition" title="${isExcluded ? 'Unblock Game' : 'Exclude Game'}">🚫</button>
                   </div>
                 </div>
               </div>
@@ -1187,7 +1204,7 @@
                   <div class="text-[10px] uppercase tracking-wider text-slate-500 mb-1.5">Participating Channels (Click to watch):</div>
                   <div class="flex flex-wrap gap-1.5">${channelsHtml}</div>
                 </div>
-              ` : `<div class="text-[11px] text-slate-500 italic">🌐 Global Category Drop — Automatically finds live streamers for ${c.game_name}</div>`}
+              ` : `<div class="text-[11px] text-slate-500 italic">🌐 Global Category Drop — Automatically finds live streamers for ${escHtml(c.game_name)}</div>`}
             </div>
           </div>
         `;
@@ -1512,9 +1529,18 @@
       renderLogs();
     }
 
+    async function webLogout() {
+      await fetch('/api/web-auth/logout', { method: 'POST' });
+      location.href = '/login';
+    }
+
     async function fetchStatus() {
       try {
         const res = await fetch('/api/status');
+        if (res.status === 401) {
+          location.href = '/login';
+          return;
+        }
         const data = await res.json();
         appState = { ...appState, ...data };
         renderDashboard();
@@ -1561,7 +1587,11 @@
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (evt) => {
+        if (evt && evt.code === 4401) {
+          location.href = '/login';
+          return;
+        }
         badge.innerText = 'Reconnecting...';
         badge.className = 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/30';
         setTimeout(connectWebSocket, 3000);

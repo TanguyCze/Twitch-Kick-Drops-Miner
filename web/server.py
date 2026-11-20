@@ -1,20 +1,89 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from core.models import PriorityMode
+from core.models import ManualQueueItem, PriorityMode
 from core.orchestrator import MinerOrchestrator
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 orchestrator = MinerOrchestrator()
+WEB_PASSWORD = os.environ.get("WEB_PASSWORD", "").strip()
+
+
+def _expected_web_token() -> str:
+    if not WEB_PASSWORD:
+        return ""
+    return hmac.new(
+        hashlib.sha256(WEB_PASSWORD.encode("utf-8")).digest(),
+        b"drops-miner-web-session-v1",
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _is_web_authenticated(cookie_val: Optional[str], header_val: Optional[str] = None) -> bool:
+    if not WEB_PASSWORD:
+        return True
+    expected = _expected_web_token()
+    if cookie_val and hmac.compare_digest(cookie_val, expected):
+        return True
+    if header_val and hmac.compare_digest(header_val.strip(), WEB_PASSWORD):
+        return True
+    return False
+
+
+LOGIN_PAGE_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Drops Miner — Sign In</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0b0f17; color: #f1f5f9; font-family: system-ui, -apple-system, sans-serif; }
+    .card { width: 100%; max-width: 360px; background: #111827; border: 1px solid #1e293b; border-radius: 16px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); }
+    .title { font-size: 18px; font-weight: 700; margin: 0 0 6px; }
+    .sub { font-size: 12px; color: #94a3b8; margin: 0 0 20px; }
+    input { width: 100%; box-sizing: border-box; background: #020617; border: 1px solid #334155; color: #fff; border-radius: 10px; padding: 10px 12px; font-size: 13px; outline: none; margin-bottom: 12px; }
+    input:focus { border-color: #6366f1; }
+    button { width: 100%; background: #4f46e5; color: #fff; border: none; border-radius: 10px; padding: 10px; font-size: 13px; font-weight: 700; cursor: pointer; }
+    button:hover { background: #6366f1; }
+    .err { color: #fda4af; font-size: 12px; margin-bottom: 12px; display: none; }
+  </style>
+</head>
+<body>
+  <form class="card" onsubmit="submitLogin(event)">
+    <div class="title">🔒 Twitch &amp; Kick Drops Miner</div>
+    <p class="sub">Enter your dashboard password to unlock controls.</p>
+    <div id="err" class="err"></div>
+    <input type="password" id="pw" placeholder="Dashboard password..." autofocus required />
+    <button type="submit">Unlock Dashboard</button>
+  </form>
+  <script>
+    async function submitLogin(e) {
+      e.preventDefault();
+      const err = document.getElementById('err');
+      err.style.display = 'none';
+      const res = await fetch('/api/web-auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: document.getElementById('pw').value })
+      });
+      if (res.ok) { location.href = '/'; }
+      else { err.innerText = 'Incorrect password.'; err.style.display = 'block'; }
+    }
+  </script>
+</body>
+</html>"""
 
 
 @asynccontextmanager
@@ -33,6 +102,22 @@ app = FastAPI(
 )
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.middleware("http")
+async def web_auth_middleware(request: Request, call_next):
+    if not WEB_PASSWORD:
+        return await call_next(request)
+    if request.url.path in ("/login", "/api/web-auth/login", "/api/web-auth/logout", "/favicon.ico"):
+        return await call_next(request)
+    if _is_web_authenticated(
+        request.cookies.get("miner_session"),
+        request.headers.get("X-Miner-Password"),
+    ):
+        return await call_next(request)
+    if request.url.path.startswith("/api/"):
+        return JSONResponse(status_code=401, content={"detail": "Web UI password required"})
+    return RedirectResponse(url="/login", status_code=302)
 
 
 # --- Request Schemas ---
@@ -90,6 +175,10 @@ class WebhookTestRequest(BaseModel):
     webhook_url: Optional[str] = None
 
 
+class WebLoginRequest(BaseModel):
+    password: str
+
+
 class SettingsUpdateRequest(BaseModel):
     twitch_enabled: Optional[bool] = None
     kick_enabled: Optional[bool] = None
@@ -108,6 +197,33 @@ class SettingsUpdateRequest(BaseModel):
 
 
 # --- Routes ---
+@app.get("/login")
+async def login_page() -> HTMLResponse:
+    return HTMLResponse(LOGIN_PAGE_HTML)
+
+
+@app.post("/api/web-auth/login")
+async def web_auth_login(req: WebLoginRequest, response: Response) -> dict[str, Any]:
+    if not WEB_PASSWORD:
+        return {"ok": True}
+    if not hmac.compare_digest(req.password.strip(), WEB_PASSWORD):
+        raise HTTPException(status_code=401, detail="Invalid dashboard password")
+    response.set_cookie(
+        key="miner_session",
+        value=_expected_web_token(),
+        httponly=True,
+        samesite="lax",
+        max_age=2592000,
+    )
+    return {"ok": True}
+
+
+@app.post("/api/web-auth/logout")
+async def web_auth_logout(response: Response) -> dict[str, Any]:
+    response.delete_cookie("miner_session")
+    return {"ok": True}
+
+
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
@@ -122,6 +238,7 @@ async def favicon() -> Response:
 async def get_status() -> dict[str, Any]:
     data = orchestrator.get_full_status()
     data["available_games"] = orchestrator.get_available_games()
+    data["web_auth_enabled"] = bool(WEB_PASSWORD)
     return data
 
 
@@ -333,6 +450,8 @@ async def reorder_manual_queue(req: QueueReorderRequest) -> dict[str, Any]:
 @app.post("/api/settings")
 async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
     cfg = orchestrator.config
+    old_proxy = cfg.proxy
+    old_badges = cfg.enable_badges_emotes
     if req.twitch_enabled is not None:
         cfg.twitch_enabled = req.twitch_enabled
     if req.kick_enabled is not None:
@@ -366,6 +485,10 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         cfg.discord_webhook_url = req.discord_webhook_url.strip()
 
     cfg.save()
+    if cfg.proxy != old_proxy:
+        await orchestrator.kick.reset_http_session()
+    if cfg.enable_badges_emotes != old_badges:
+        orchestrator.twitch._last_inventory_fetch = 0.0
     orchestrator.twitch._emit_state()
     orchestrator.kick._emit_state()
     orchestrator.twitch.wake()
@@ -389,6 +512,8 @@ async def export_config() -> dict[str, Any]:
 @app.post("/api/config/import")
 async def import_config(payload: dict[str, Any]) -> dict[str, Any]:
     cfg = orchestrator.config
+    old_proxy = cfg.proxy
+    old_badges = cfg.enable_badges_emotes
     if "twitch_enabled" in payload:
         cfg.twitch_enabled = bool(payload["twitch_enabled"])
     if "kick_enabled" in payload:
@@ -412,13 +537,40 @@ async def import_config(payload: dict[str, Any]) -> dict[str, Any]:
             cfg.priority_mode = PriorityMode(str(payload["priority_mode"]))
         except ValueError:
             pass
+    if "inventory_refresh_minutes" in payload:
+        try:
+            cfg.inventory_refresh_minutes = max(5, int(payload["inventory_refresh_minutes"]))
+        except (TypeError, ValueError):
+            pass
+    if "channel_check_seconds" in payload:
+        try:
+            cfg.channel_check_seconds = max(15, int(payload["channel_check_seconds"]))
+        except (TypeError, ValueError):
+            pass
+    if "discord_webhook_url" in payload and payload["discord_webhook_url"] is not None:
+        cfg.discord_webhook_url = str(payload["discord_webhook_url"]).strip()
+    if "proxy" in payload and payload["proxy"] is not None:
+        cfg.proxy = str(payload["proxy"]).strip()
     if isinstance(payload.get("twitch_priority_games"), list):
         cfg.twitch_priority_games = [str(g).strip() for g in payload["twitch_priority_games"] if str(g).strip()]
     if isinstance(payload.get("kick_priority_games"), list):
         cfg.kick_priority_games = [str(g).strip() for g in payload["kick_priority_games"] if str(g).strip()]
     if isinstance(payload.get("excluded_games"), list):
         cfg.excluded_games = [str(g).strip() for g in payload["excluded_games"] if str(g).strip()]
+    if isinstance(payload.get("manual_queue"), list):
+        restored_queue: list[ManualQueueItem] = []
+        for raw_item in payload["manual_queue"]:
+            if isinstance(raw_item, dict):
+                try:
+                    restored_queue.append(ManualQueueItem(**raw_item))
+                except Exception:
+                    pass
+        cfg.manual_queue = restored_queue
     cfg.save()
+    if cfg.proxy != old_proxy:
+        await orchestrator.kick.reset_http_session()
+    if cfg.enable_badges_emotes != old_badges:
+        orchestrator.twitch._last_inventory_fetch = 0.0
     orchestrator.twitch._emit_state()
     orchestrator.kick._emit_state()
     orchestrator.twitch.wake()
@@ -434,6 +586,7 @@ async def switch_channel(req: SwitchChannelRequest) -> dict[str, Any]:
             if not ok:
                 raise HTTPException(status_code=400, detail=f"Twitch channel {req.username} is offline or invalid")
         else:
+            orchestrator.twitch._pinned_channel = None
             orchestrator.twitch.state.watching_channel = None
             orchestrator.twitch._last_channel_check = 0.0
             orchestrator.twitch.wake()
@@ -443,6 +596,7 @@ async def switch_channel(req: SwitchChannelRequest) -> dict[str, Any]:
             if not ok:
                 raise HTTPException(status_code=400, detail=f"Kick channel {req.username} is offline or invalid")
         else:
+            orchestrator.kick._pinned_channel = None
             orchestrator.kick.state.watching_channel = None
             orchestrator.kick.wake()
     return {"ok": True}
@@ -505,14 +659,19 @@ async def kick_logout() -> dict[str, Any]:
 # --- WebSocket for Live Updates ---
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
+    if WEB_PASSWORD and not _is_web_authenticated(ws.cookies.get("miner_session")):
+        await ws.close(code=4401)
+        return
     await ws.accept()
     queue = orchestrator.events.subscribe()
     try:
         # Send initial snapshot
+        init_data = orchestrator.get_full_status()
+        init_data["web_auth_enabled"] = bool(WEB_PASSWORD)
         await ws.send_json(
             {
                 "type": "init",
-                "data": orchestrator.get_full_status(),
+                "data": init_data,
             }
         )
         while True:

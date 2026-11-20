@@ -86,6 +86,31 @@ class KickMiner:
         self._last_channel_check: float = 0.0
         self._watch_interval_sec: int = 120
         self._suppressed_claims: set[str] = set()
+        self._curl_proxy: str = ""
+        self._pinned_channel: Optional[ChannelInfo] = None
+        self._last_logged_counts: tuple[int, int] = (-1, -1)
+        self._auth_recheck_lock = asyncio.Lock()
+
+    async def reset_http_session(self) -> None:
+        if self._curl_session is not None:
+            try:
+                await self._curl_session.close()
+            except Exception:
+                pass
+            self._curl_session = None
+        self._curl_proxy = ""
+
+    async def _check_auth_on_401(self, err: Exception) -> None:
+        if "HTTP 401" not in str(err):
+            return
+        async with self._auth_recheck_lock:
+            if self.state.authenticated and not await self.validate_auth():
+                self.events.log(
+                    "Kick session expired (HTTP 401). Please re-link your Kick account.",
+                    platform="kick",
+                    level="warn",
+                )
+                self.events.emit("auth_expired", {"platform": "kick"})
 
     def _emit_state(self) -> None:
         self.state.enabled = self.config.kick_enabled
@@ -152,7 +177,10 @@ class KickMiner:
             extra={"Content-Type": "application/json"} if json_body is not None else None,
         )
         if HAS_CURL_CFFI:
+            if self._curl_session is not None and self._curl_proxy != self.config.proxy:
+                await self.reset_http_session()
             if self._curl_session is None:
+                self._curl_proxy = self.config.proxy
                 self._curl_session = CurlAsyncSession(
                     impersonate="chrome124",
                     timeout=20,
@@ -209,6 +237,7 @@ class KickMiner:
                     self.state.user_id = str(uid or "")
                     self.state.username = str(uname or "KickUser")
                     self.state.auth_flow = None
+                    self.events.emit("auth_restored", {"platform": "kick"})
                     self._emit_state()
                     return True
         except Exception as e:
@@ -225,6 +254,7 @@ class KickMiner:
                     if not self.state.username:
                         self.state.username = self.config.credentials["kick"].get("username") or "KickUser"
                     self.state.auth_flow = None
+                    self.events.emit("auth_restored", {"platform": "kick"})
                     self._emit_state()
                     return True
             except Exception:
@@ -345,6 +375,7 @@ class KickMiner:
         self.state.username = ""
         self.state.user_id = ""
         self.state.watching_channel = None
+        self._pinned_channel = None
         self.state.active_campaign = None
         self.state.active_drop = None
         self.state.status = MinerStatus.AUTH_REQUIRED
@@ -369,10 +400,11 @@ class KickMiner:
                 out.extend(r for r in data[k] if isinstance(r, dict))
         return out
 
-    async def fetch_campaigns_and_progress(self) -> None:
-        self.state.status = MinerStatus.FETCHING
-        self.state.status_message = "Fetching Kick drop campaigns & progress..."
-        self._emit_state()
+    async def fetch_campaigns_and_progress(self, background: bool = False) -> None:
+        if not background:
+            self.state.status = MinerStatus.FETCHING
+            self.state.status_message = "Fetching Kick drop campaigns & progress..."
+            self._emit_state()
 
         try:
             camp_resp = await self._request_json(
@@ -397,6 +429,7 @@ class KickMiner:
                         prog_resp, ("progress", "campaigns", "active", "current", "completed")
                     )
                 except Exception as pe:
+                    await self._check_auth_on_401(pe)
                     self.events.log(
                         f"Could not fetch Kick progress (continuing with campaigns): {pe}",
                         platform="kick",
@@ -585,16 +618,21 @@ class KickMiner:
             self._last_inventory_fetch = time.time()
             self._last_progress_fetch = time.time()
 
-            self.events.log(
-                f"Fetched {len(self.campaigns)} Kick campaigns ({sum(1 for c in self.campaigns if c.is_active_time and not c.finished)} active).",
-                platform="kick",
-            )
+            total_count = len(self.campaigns)
+            active_count = sum(1 for c in self.campaigns if c.is_active_time and not c.finished)
+            if not background or (total_count, active_count) != self._last_logged_counts:
+                self._last_logged_counts = (total_count, active_count)
+                self.events.log(
+                    f"Fetched {total_count} Kick campaigns ({active_count} active).",
+                    platform="kick",
+                )
             self.events.emit("campaigns_updated", {"platform": "kick"})
 
             if self.config.auto_claim and self.state.authenticated:
                 await self.claim_all_ready()
 
         except Exception as e:
+            await self._check_auth_on_401(e)
             self.events.log(f"Error fetching Kick campaigns: {e}", platform="kick", level="error")
 
     async def claim_drop(self, camp: DropCampaign, drop: DropReward) -> bool:
@@ -657,8 +695,20 @@ class KickMiner:
                 self.events.emit("claim", rec.model_dump(mode="json"))
                 self.events.emit("campaigns_updated", {"platform": "kick"})
                 self._emit_state()
+                if camp.finished:
+                    self.events.emit(
+                        "campaign_completed",
+                        {
+                            "platform": "kick",
+                            "campaign_id": camp.id,
+                            "campaign_name": camp.name,
+                            "game_name": camp.game_name,
+                            "image_url": camp.image_url,
+                        },
+                    )
                 return True
         except Exception as e:
+            await self._check_auth_on_401(e)
             if not camp.account_linked and camp.account_link_url:
                 self._suppressed_claims.add(supp_key)
                 self.events.log(
@@ -869,6 +919,40 @@ class KickMiner:
     async def select_best_channel(
         self,
     ) -> Optional[tuple[ChannelInfo, Optional[DropCampaign], Optional[ManualQueueItem]]]:
+        # 0. Pinned manual channel switch
+        if self._pinned_channel is not None:
+            live_pin = await self.check_channel_info(self._pinned_channel.username)
+            if live_pin and live_pin.is_live:
+                self._pinned_channel = live_pin
+                matched_camp: Optional[DropCampaign] = None
+                for c in self.campaigns:
+                    if not c.finished and c.is_active_time:
+                        if any(
+                            ac.username.lower() == live_pin.username.lower()
+                            for ac in c.allowed_channels
+                        ):
+                            matched_camp = c
+                            break
+                if matched_camp is None:
+                    for c in self.campaigns:
+                        if not c.finished and c.is_active_time and (
+                            (c.game_id and live_pin.game_id and c.game_id == live_pin.game_id)
+                            or (
+                                c.game_name
+                                and live_pin.game_name
+                                and c.game_name.lower() == live_pin.game_name.lower()
+                            )
+                        ):
+                            matched_camp = c
+                            break
+                return live_pin, matched_camp, None
+            else:
+                self.events.log(
+                    f"Pinned Kick channel {self._pinned_channel.display_name} went offline, resuming automatic selection.",
+                    platform="kick",
+                )
+                self._pinned_channel = None
+
         strict_kick = (
             self.config.kick_priority_only
             or self.config.priority_mode == PriorityMode.PRIORITY_ONLY
@@ -1052,8 +1136,12 @@ class KickMiner:
                 and self.state.watching_channel
                 and self.state.watching_channel.username.lower() == channel.username.lower()
             ):
+                is_pinned = bool(
+                    self._pinned_channel
+                    and self._pinned_channel.username.lower() == channel.username.lower()
+                )
                 # Immediately stop if campaign is no longer eligible (e.g. removed from Priority Queue or excluded)
-                if camp and not self._can_earn_campaign(camp):
+                if not is_pinned and camp and not self._can_earn_campaign(camp):
                     self.events.log(
                         f"Kick campaign '{camp.name}' ({camp.game_name}) is not in your Kick Priority Queue or no longer eligible; stopping stream.",
                         platform="kick",
@@ -1072,23 +1160,24 @@ class KickMiner:
                 # React immediately if Priority Queue or settings changed
                 if self._wake_event.is_set():
                     self._wake_event.clear()
-                    best_now = await self.select_best_channel()
-                    if best_now is None:
-                        self.events.log(
-                            f"Stopping Kick stream {channel.display_name} (no matching priority campaigns active).",
-                            platform="kick",
-                        )
-                        self.state.watching_channel = None
-                        self.state.active_campaign = None
-                        self.state.active_drop = None
-                        break
-                    best_ch, best_camp, _ = best_now
-                    if (
-                        (best_camp and camp and best_camp.id != camp.id)
-                        or best_ch.username.lower() != channel.username.lower()
-                    ):
-                        self.state.watching_channel = best_ch
-                        break
+                    if not is_pinned:
+                        best_now = await self.select_best_channel()
+                        if best_now is None:
+                            self.events.log(
+                                f"Stopping Kick stream {channel.display_name} (no matching priority campaigns active).",
+                                platform="kick",
+                            )
+                            self.state.watching_channel = None
+                            self.state.active_campaign = None
+                            self.state.active_drop = None
+                            break
+                        best_ch, best_camp, _ = best_now
+                        if (
+                            (best_camp and camp and best_camp.id != camp.id)
+                            or best_ch.username.lower() != channel.username.lower()
+                        ):
+                            self.state.watching_channel = best_ch
+                            break
 
                 now = time.time()
 
@@ -1160,7 +1249,7 @@ class KickMiner:
                     channel.vod_id = fresh_info.vod_id or channel.vod_id
 
                     # Also check if a higher priority campaign is now available or current is no longer eligible
-                    if self.config.auto_switch and not manual_item:
+                    if self.config.auto_switch and not manual_item and not is_pinned:
                         best_now = await self.select_best_channel()
                         if best_now is None:
                             self.state.watching_channel = None
@@ -1179,7 +1268,7 @@ class KickMiner:
                 # 5. Poll Kick drop progress every 60s to update UI and auto-claim
                 if now - last_progress_poll >= 60.0:
                     last_progress_poll = now
-                    await self.fetch_campaigns_and_progress()
+                    await self.fetch_campaigns_and_progress(background=True)
                     if camp and camp.id in self._campaigns_by_id:
                         camp = self._campaigns_by_id[camp.id]
                         self._update_active_drop_state(camp)
@@ -1188,6 +1277,18 @@ class KickMiner:
                                 f"Completed all drops for Kick campaign '{camp.name}'! Switching...",
                                 platform="kick",
                             )
+                            self.events.emit(
+                                "campaign_completed",
+                                {
+                                    "platform": "kick",
+                                    "campaign_id": camp.id,
+                                    "campaign_name": camp.name,
+                                    "game_name": camp.game_name,
+                                    "image_url": camp.image_url,
+                                },
+                            )
+                            if is_pinned:
+                                self._pinned_channel = None
                             self.state.watching_channel = None
                             break
 
@@ -1196,6 +1297,12 @@ class KickMiner:
                     await asyncio.wait_for(ws.recv(), timeout=5.0)
                 except asyncio.TimeoutError:
                     pass
+                except websockets.exceptions.ConnectionClosed:
+                    self.events.log(
+                        f"Kick Viewer WebSocket closed for {channel.display_name}, reconnecting...",
+                        platform="kick",
+                    )
+                    break
 
                 if manual_item and not manual_item.finished:
                     manual_item.elapsed_seconds += 5
@@ -1219,10 +1326,25 @@ class KickMiner:
         info = await self.check_channel_info(username)
         if not info or not info.is_live:
             return False
+        self._pinned_channel = info
         self.state.watching_channel = info
         self.state.status = MinerStatus.WATCHING
         self.state.status_message = f"Watching {info.display_name} ({info.game_name})"
-        self._update_active_drop_state()
+        matched_camp = next(
+            (
+                c
+                for c in self.campaigns
+                if not c.finished
+                and c.is_active_time
+                and (
+                    any(ac.username.lower() == info.username.lower() for ac in c.allowed_channels)
+                    or (c.game_id and info.game_id and c.game_id == info.game_id)
+                    or (c.game_name and info.game_name and c.game_name.lower() == info.game_name.lower())
+                )
+            ),
+            None,
+        )
+        self._update_active_drop_state(matched_camp)
         self.events.log(f"Switched Kick channel to {info.display_name} ({info.game_name})", platform="kick")
         self.wake()
         return True
@@ -1313,6 +1435,7 @@ class KickMiner:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                await self._check_auth_on_401(e)
                 self.events.log(f"Kick miner loop error: {e}", platform="kick", level="warn")
                 await self._wait_or_wake(15.0)
 
