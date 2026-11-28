@@ -8,25 +8,20 @@ Designed for 24/7 headless operation on **Pterodactyl**, Linux servers, VPS, Ras
 
 ## Key Features
 
-- **Dual-Platform Simultaneous Mining**: Mines both **Twitch** and **Kick** drops concurrently in a single process.
+- **Dual-Platform Simultaneous Mining**: Mines both **Twitch** and **Kick** drops concurrently in a single headless process with atomic crash-safe JSON persistence (`data/config.json`, `data/credentials.json`, `data/claims.json`).
 - **Stream-less Bandwidth-Saving Simulation**:
-  - **Twitch**: Uses Twitch's Android GraphQL protocol + PubSub WebSockets + lightweight HLS segment `HEAD` requests every 20 seconds (zero video bandwidth).
-  - **Kick**: Uses `curl_cffi` TLS/HTTP2 Chrome impersonation (bypassing Cloudflare WAF headlessly) + Kick's Viewer WebSocket (`wss://websockets.kick.com/viewer/v1/connect`) sending `channel_handshake`, `ping`, and `tracking.user.watch.livestream` events.
-- **Auto-Claim**:
-  - Automatically claims time-based drops on both Twitch and Kick as soon as they reach 100% or become claimable.
-  - Optional automatic Twitch Channel Points bonus chest claiming.
-- **Priority Queue & Manual Watch Queue**:
-  - **Game Priority List**: Reorder games on the web UI to control mining order.
-  - **Priority Modes**:
-    - `Priority Only`: Only mine games in your priority list.
-    - `Priority Then All`: Mine priority games first, then fall back to other active campaigns.
-    - `Ending Soonest`: Prioritize campaigns whose end date is closest.
-    - `Completable First`: Prioritize drops with the fewest remaining minutes.
-  - **Manual Channel Queue (Kick & Twitch)**: Queue specific streamer channels with automatic fallback to alternate channels in the same campaign if your preferred streamer goes offline.
-- **Smart Auto-Switch**:
-  - Automatically switches channels when a streamer goes offline, changes game category, or when a higher-priority campaign/streamer goes live.
-- **Real-Time Web Dashboard (Port `8920` default)**:
-  - Live progress bars, active channel status, campaign explorer, priority queue manager, claim history, Discord webhook alerts, and live logs over WebSockets.
+  - **Twitch**: Full campaign discovery (`Inventory` + `twitch-drops-api.sunkwi.com` catalog with disk cache fallback) + OAuth2 SmartBox Device login + inline GraphQL fallbacks + PubSub WebSockets + HLS segment `HEAD` requests and `SendEvents` Spade telemetry (zero video bandwidth).
+  - **Kick**: `curl_cffi` TLS/HTTP2 Chrome impersonation (bypassing Cloudflare WAF headlessly) + Kick Viewer WebSocket (`wss://websockets.kick.com/viewer/v1/connect`) sending `channel_handshake`, `ping`, and `tracking.user.watch.livestream` events.
+- **Auto-Claim & Rich Alerts**:
+  - Automatically claims time-based drops on both Twitch and Kick as soon as they reach 100% or become claimable, plus optional Twitch Channel Points bonus chest claiming.
+  - Supports **Discord Webhook** notifications for claimed drops, full campaign completions, and 24/7 session expiration alerts, plus optional desktop browser notifications.
+- **Smart Priority Queues, Watchdogs & Manual Channel Queue**:
+  - **Per-Platform Game Priority Lists**: Reorder games on the Web UI with per-platform **Strict Priority Only** toggles (`kick_priority_only` enabled by default so Kick never mines unlisted games), **Excluded Games** list, **Badge/Emote** toggle, and optional **Skip Unlinked Accounts** filter.
+  - **Unfinishable & Sequential Drop Intelligence**: Automatically skips drops that cannot finish before campaign expiry and unlocks sequential precondition chains in order.
+  - **Stall Watchdog & Auto-Switch**: Automatically switches away from offline channels, wrong categories, or stalled streams (0 progress for 7–8m -> 30m cooldown), while allowing temporary manual **📌 Channel Pinning**.
+  - **Manual Channel Queue (Kick & Twitch)**: Queue specific streamer URLs with reorder controls and automatic alternate-channel failover.
+- **Real-Time Web Dashboard (Port `8920` default) & Security**:
+  - Live WebSocket telemetry (heartbeat age, completion ETA clock, session watch time, server uptime, live browser tab title), campaign search/sorting, CSV claim export, searchable logs, JSON config backup/restore, `/api/health` endpoint, and optional **`WEB_PASSWORD`** dashboard protection.
 
 ---
 
@@ -40,6 +35,7 @@ This repository includes a ready-to-import Pterodactyl Egg: **[`egg-twitch-kick-
    - **Primary Allocation Port**: `8920` (the bot automatically binds to `{{SERVER_PORT}}` / `8920`).
    - **Memory**: `256 MB` – `512 MB` RAM is plenty.
    - **Disk**: `1024 MB`+.
+   - **Optional Security (`WEB_PASSWORD`)**: Set the `WEB_PASSWORD` startup variable in Pterodactyl to password-protect the Web UI & API behind a `/login` screen.
 4. Start the server and open **`http://<your-node-ip>:8920`** in your browser!
 
 ---
@@ -81,11 +77,11 @@ All authentication is done directly from the **Web Dashboard**:
 2. A verification code (e.g., `ABCD-EFGH`) and link to `https://www.twitch.tv/activate` will appear.
 3. Authorize on any device—the bot automatically detects authorization and starts mining.
 
-### 2. Kick Login (3 Methods Supported)
-Click **Connect Account** in the **Kick Miner** card:
-- **Smart-TV Device Code**: Generates a 6-digit code and link (`https://kick.com/tv/login`) that automatically receives a bearer token once authorized.
-- **Session Token**: Copy your `session_token` cookie value from an existing browser session on `kick.com` (DevTools -> Application -> Cookies -> `https://kick.com` -> `session_token`) and paste it in.
-- **`cookies.json` Import**: Directly compatible with Cookie-Editor JSON exports used by `HyperBeats/KickDropsMiner`.
+### 2. Kick Login (QR Code, 1-Click PC Linker, or Token)
+Click **Accounts** -> **Generate Kick QR / PC Link Code** (or **Manage Kick Auth**):
+- **QR Code (Kick Mobile App)**: Scan the QR code shown in the dashboard with the Kick Mobile App.
+- **1-Click PC Browser Linker**: Drag the **⚡ Link Kick to Miner** bookmarklet to your Bookmarks Bar (or click **Copy PC Console Command** -> paste in `F12` Console while on `kick.com`).
+- **Session Token / `cookies.json` Import**: Paste your `session_token` or Cookie-Editor JSON directly in the Accounts modal.
 
 ---
 

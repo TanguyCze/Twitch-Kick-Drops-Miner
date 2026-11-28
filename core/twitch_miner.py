@@ -379,9 +379,34 @@ class TwitchMiner:
         self._last_channel_check: float = 0.0
         self._pinned_channel: Optional[ChannelInfo] = None
         self._auth_recheck_lock = asyncio.Lock()
+        self._stalled_channels: dict[str, float] = {}
+        self._watch_session_channel: str = ""
+        self._watch_session_started_at: float = 0.0
+        self._watch_last_progress_at: float = 0.0
+        self._watch_last_progress_total: int = 0
+
+    def _is_channel_stalled(self, username: str) -> bool:
+        key = (username or "").lower().strip()
+        if not key:
+            return False
+        exp = self._stalled_channels.get(key)
+        if exp is not None:
+            if time.time() < exp:
+                return True
+            del self._stalled_channels[key]
+        return False
+
+    def _current_active_progress_total(self) -> int:
+        if self._current_campaign_id and self._current_campaign_id in self._campaigns_by_id:
+            camp = self._campaigns_by_id[self._current_campaign_id]
+            return sum(d.current_minutes for d in camp.drops)
+        return 0
 
     def _emit_state(self) -> None:
         self.state.enabled = self.config.twitch_enabled
+        self.state.pinned_channel = (
+            self._pinned_channel.username if self._pinned_channel else None
+        )
         self.events.emit("state_twitch", self.state.model_dump(mode="json"))
 
     async def get_session(self) -> aiohttp.ClientSession:
@@ -1322,6 +1347,8 @@ class TwitchMiner:
     def _can_earn_campaign(self, camp: DropCampaign) -> bool:
         if camp.finished or not camp.is_active_time:
             return False
+        if self.config.skip_unlinked_campaigns and not camp.account_linked:
+            return False
         if self._is_game_excluded(camp.game_name, camp.name):
             return False
         strict_twitch = (
@@ -1338,17 +1365,18 @@ class TwitchMiner:
 
         def sort_key(c: DropCampaign) -> tuple[Any, ...]:
             p_idx = self._priority_index(c.game_name, c.name)
+            in_prog = 0 if any(not d.is_claimed and d.current_minutes > 0 for d in c.drops) else 1
             end_ts = c.ends_at.timestamp() if c.ends_at else float("inf")
             rem = c.remaining_minutes or 999999
             now_ts = datetime.now(timezone.utc).timestamp()
             avail = ((end_ts - now_ts) / 60.0) / rem if end_ts < float("inf") and rem > 0 else float("inf")
 
             if mode == PriorityMode.ENDING_SOONEST:
-                return (p_idx if p_idx < 999999 else 999999, end_ts, rem)
+                return (p_idx if p_idx < 999999 else 999999, end_ts, in_prog, rem)
             elif mode == PriorityMode.LOW_AVAILABILITY:
-                return (p_idx if p_idx < 999999 else 999999, avail, end_ts)
+                return (p_idx if p_idx < 999999 else 999999, avail, in_prog, end_ts)
             else:
-                return (p_idx, end_ts, rem)
+                return (p_idx, in_prog, end_ts, rem)
 
         eligible.sort(key=sort_key)
         return eligible
@@ -1421,7 +1449,10 @@ class TwitchMiner:
                             )
                 except Exception:
                     pass
-            candidates.sort(key=lambda c: c.viewers, reverse=True)
+            candidates.sort(
+                key=lambda c: (not self._is_channel_stalled(c.username), c.viewers),
+                reverse=True,
+            )
             if candidates:
                 return candidates
 
@@ -1489,7 +1520,14 @@ class TwitchMiner:
                         level="warn",
                     )
 
-        candidates.sort(key=lambda c: (c.acl_based, c.viewers), reverse=True)
+        candidates.sort(
+            key=lambda c: (
+                not self._is_channel_stalled(c.username),
+                c.acl_based,
+                c.viewers,
+            ),
+            reverse=True,
+        )
         return candidates
 
     async def send_spade_event(self, channel: ChannelInfo) -> bool:
@@ -1823,6 +1861,8 @@ class TwitchMiner:
                 "game_name": target_camp.game_name,
                 "image_url": target_camp.image_url,
                 "overall_progress": round(target_camp.overall_progress * 100, 1),
+                "account_linked": target_camp.account_linked,
+                "account_link_url": target_camp.account_link_url,
             }
             if active_d:
                 self.state.active_drop = {
@@ -2141,7 +2181,7 @@ class TwitchMiner:
                                     for ac in target_camp.allowed_channels
                                 )
                             )
-                            if acl_ok:
+                            if acl_ok and not self._is_channel_stalled(curr_ch.username):
                                 live_curr = await self.check_channel_live(curr_ch.username)
                                 if (
                                     live_curr
@@ -2154,6 +2194,10 @@ class TwitchMiner:
 
                         if should_change:
                             self.state.watching_channel = target_ch
+                            self._watch_session_channel = target_ch.username.lower()
+                            self._watch_session_started_at = time.time()
+                            self._watch_last_progress_at = time.time()
+                            self._watch_last_progress_total = self._current_active_progress_total()
                             self.events.log(
                                 f"Watching Twitch stream: {target_ch.display_name} playing {target_ch.game_name} ({target_ch.viewers} viewers)",
                                 platform="twitch",
@@ -2162,6 +2206,12 @@ class TwitchMiner:
                 # Send watch heartbeat (every 12 seconds)
                 ch = self.state.watching_channel
                 if ch:
+                    if ch.username.lower() != self._watch_session_channel:
+                        self._watch_session_channel = ch.username.lower()
+                        self._watch_session_started_at = time.time()
+                        self._watch_last_progress_at = time.time()
+                        self._watch_last_progress_total = self._current_active_progress_total()
+
                     self.state.status = MinerStatus.WATCHING
                     self.state.status_message = f"Mining on {ch.display_name} ({ch.game_name})"
                     self._update_active_drop_state()
@@ -2177,6 +2227,7 @@ class TwitchMiner:
                             )
                             self.state.watching_channel = None
                             self._last_channel_check = 0.0
+                            self._watch_session_channel = ""
                             continue
                     else:
                         # Update manual queue item elapsed time if applicable
@@ -2197,12 +2248,43 @@ class TwitchMiner:
                                         f"Manual queue target ({q_item.target_minutes}m) reached for {ch.display_name}!",
                                         platform="twitch",
                                     )
+                                    self.events.emit("config_updated", self.config.to_dict())
                                     self.state.watching_channel = None
                                     self._last_channel_check = 0.0
+                                    self._watch_session_channel = ""
+                                elif q_item.elapsed_seconds % 60 < 12:
+                                    self.events.emit("config_updated", self.config.to_dict())
 
                     await self.poll_current_drop_and_points(ch)
                     if time.time() - self._last_progress_sync >= 55.0:
                         await self._sync_inventory_progress()
+
+                    cur_total = self._current_active_progress_total()
+                    if cur_total > self._watch_last_progress_total:
+                        self._watch_last_progress_total = cur_total
+                        self._watch_last_progress_at = time.time()
+                    elif (
+                        self.config.auto_switch
+                        and self._pinned_channel is None
+                        and self._current_campaign_id
+                        and not any(
+                            q.platform == Platform.TWITCH
+                            and not q.finished
+                            and q.username.lower() == ch.username.lower()
+                            for q in self.config.manual_queue
+                        )
+                        and time.time() - self._watch_last_progress_at >= 420.0
+                    ):
+                        self._stalled_channels[ch.username.lower()] = time.time() + 1800.0
+                        self.events.log(
+                            f"No Twitch drop progress on {ch.display_name} for 7m — cooling down channel for 30m and switching...",
+                            platform="twitch",
+                            level="warn",
+                        )
+                        self.state.watching_channel = None
+                        self._last_channel_check = 0.0
+                        self._watch_session_channel = ""
+                        continue
 
                 await self._wait_or_wake(12.0)
             except asyncio.CancelledError:

@@ -90,6 +90,18 @@ class KickMiner:
         self._pinned_channel: Optional[ChannelInfo] = None
         self._last_logged_counts: tuple[int, int] = (-1, -1)
         self._auth_recheck_lock = asyncio.Lock()
+        self._stalled_channels: dict[str, float] = {}
+
+    def _is_channel_stalled(self, username: str) -> bool:
+        key = (username or "").lower().strip()
+        if not key:
+            return False
+        exp = self._stalled_channels.get(key)
+        if exp is not None:
+            if time.time() < exp:
+                return True
+            del self._stalled_channels[key]
+        return False
 
     async def reset_http_session(self) -> None:
         if self._curl_session is not None:
@@ -114,6 +126,9 @@ class KickMiner:
 
     def _emit_state(self) -> None:
         self.state.enabled = self.config.kick_enabled
+        self.state.pinned_channel = (
+            self._pinned_channel.username if self._pinned_channel else None
+        )
         self.events.emit("state_kick", self.state.model_dump(mode="json"))
 
     def _get_session_token(self) -> str:
@@ -851,6 +866,8 @@ class KickMiner:
     def _can_earn_campaign(self, camp: DropCampaign) -> bool:
         if camp.finished or not camp.is_active_time:
             return False
+        if self.config.skip_unlinked_campaigns and not camp.account_linked:
+            return False
         if self._is_game_excluded(camp.game_name, camp.name):
             return False
         strict_kick = (
@@ -903,7 +920,10 @@ class KickMiner:
                         candidates.append(info)
                 if candidates:
                     break
-            candidates.sort(key=lambda c: c.viewers, reverse=True)
+            candidates.sort(
+                key=lambda c: (not self._is_channel_stalled(c.username), c.viewers),
+                reverse=True,
+            )
             if candidates:
                 return candidates
 
@@ -914,6 +934,10 @@ class KickMiner:
                     st.game_name = camp.game_name
                 candidates.append(st)
 
+        candidates.sort(
+            key=lambda c: (not self._is_channel_stalled(c.username), c.viewers),
+            reverse=True,
+        )
         return candidates
 
     async def select_best_channel(
@@ -1065,6 +1089,8 @@ class KickMiner:
                 "game_name": target_camp.game_name,
                 "image_url": target_camp.image_url,
                 "overall_progress": round(target_camp.overall_progress * 100, 1),
+                "account_linked": target_camp.account_linked,
+                "account_link_url": target_camp.account_link_url,
             }
             if active_d:
                 self.state.active_drop = {
@@ -1123,6 +1149,12 @@ class KickMiner:
             last_watch_event = 0.0
             last_live_verify = time.time()
             last_progress_poll = time.time()
+            last_progress_at = time.time()
+            last_progress_val = (
+                camp.progress_units + sum(d.current_minutes for d in camp.drops)
+                if camp
+                else 0
+            )
 
             self.events.log(
                 f"Kick stream-less Viewer WebSocket connected for {channel.display_name} (livestream {channel.broadcast_id})",
@@ -1291,6 +1323,24 @@ class KickMiner:
                                 self._pinned_channel = None
                             self.state.watching_channel = None
                             break
+                        new_val = camp.progress_units + sum(d.current_minutes for d in camp.drops)
+                        if new_val > last_progress_val:
+                            last_progress_val = new_val
+                            last_progress_at = now
+                        elif (
+                            self.config.auto_switch
+                            and not manual_item
+                            and not is_pinned
+                            and (now - last_progress_at >= 480.0)
+                        ):
+                            self._stalled_channels[channel.username.lower()] = now + 1800.0
+                            self.events.log(
+                                f"No Kick drop progress on {channel.display_name} for 8m — cooling down channel for 30m and switching...",
+                                platform="kick",
+                                level="warn",
+                            )
+                            self.state.watching_channel = None
+                            break
 
                 # 6. Wait 5s (and drain incoming websocket frames)
                 try:
@@ -1316,8 +1366,11 @@ class KickMiner:
                             f"Completed manual Kick queue target ({manual_item.target_minutes}m) for {channel.display_name}!",
                             platform="kick",
                         )
+                        self.events.emit("config_updated", self.config.to_dict())
                         self.state.watching_channel = None
                         break
+                    elif manual_item.elapsed_seconds % 60 == 0:
+                        self.events.emit("config_updated", self.config.to_dict())
 
     def wake(self) -> None:
         self._wake_event.set()

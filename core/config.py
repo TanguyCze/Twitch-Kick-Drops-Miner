@@ -14,6 +14,16 @@ CREDENTIALS_PATH = DATA_DIR / "credentials.json"
 CLAIMS_PATH = DATA_DIR / "claims.json"
 
 
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    """Safely writes JSON via a temporary file + atomic replace to prevent corruption on crash."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+        f.flush()
+    os.replace(tmp, path)
+
+
 class AppConfig:
     """Manages persistent application configuration, priority queues, credentials, and claim history."""
 
@@ -30,6 +40,7 @@ class AppConfig:
         self.auto_claim_points: bool = True  # Twitch channel points
         self.enable_badges_emotes: bool = True
         self.prefer_manual_queue: bool = True  # Check manual channel queue before automatic campaign discovery
+        self.skip_unlinked_campaigns: bool = False  # Skip campaigns whose game account is not linked
 
         # Priority Queue & Rules
         self.priority_mode: PriorityMode = PriorityMode.PRIORITY_FIRST
@@ -82,6 +93,7 @@ class AppConfig:
                 self.auto_claim_points = bool(data.get("auto_claim_points", True))
                 self.enable_badges_emotes = bool(data.get("enable_badges_emotes", True))
                 self.prefer_manual_queue = bool(data.get("prefer_manual_queue", True))
+                self.skip_unlinked_campaigns = bool(data.get("skip_unlinked_campaigns", False))
                 mode_str = data.get("priority_mode", PriorityMode.PRIORITY_FIRST.value)
                 try:
                     self.priority_mode = PriorityMode(mode_str)
@@ -136,6 +148,7 @@ class AppConfig:
             "auto_claim_points": self.auto_claim_points,
             "enable_badges_emotes": self.enable_badges_emotes,
             "prefer_manual_queue": self.prefer_manual_queue,
+            "skip_unlinked_campaigns": self.skip_unlinked_campaigns,
             "priority_mode": self.priority_mode.value,
             "twitch_priority_only": self.twitch_priority_only,
             "kick_priority_only": self.kick_priority_only,
@@ -148,13 +161,10 @@ class AppConfig:
             "proxy": self.proxy,
             "discord_webhook_url": self.discord_webhook_url,
         }
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        _atomic_write_json(CONFIG_PATH, data)
 
     def save_credentials(self) -> None:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        with open(CREDENTIALS_PATH, "w", encoding="utf-8") as f:
-            json.dump(self.credentials, f, indent=2)
+        _atomic_write_json(CREDENTIALS_PATH, self.credentials)
 
     def record_claim(
         self,
@@ -175,11 +185,17 @@ class AppConfig:
         self.claims.insert(0, rec)
         self.claims = self.claims[:200]
         try:
-            with open(CLAIMS_PATH, "w", encoding="utf-8") as f:
-                json.dump([c.model_dump(mode="json") for c in self.claims], f, indent=2)
+            _atomic_write_json(CLAIMS_PATH, [c.model_dump(mode="json") for c in self.claims])
         except Exception:
             pass
         return rec
+
+    def clear_claims(self) -> None:
+        self.claims = []
+        try:
+            _atomic_write_json(CLAIMS_PATH, [])
+        except Exception:
+            pass
 
     def add_manual_queue_item(
         self,
@@ -236,6 +252,7 @@ class AppConfig:
             "auto_claim_points": self.auto_claim_points,
             "enable_badges_emotes": self.enable_badges_emotes,
             "prefer_manual_queue": self.prefer_manual_queue,
+            "skip_unlinked_campaigns": self.skip_unlinked_campaigns,
             "priority_mode": self.priority_mode.value,
             "twitch_priority_only": self.twitch_priority_only,
             "kick_priority_only": self.kick_priority_only,

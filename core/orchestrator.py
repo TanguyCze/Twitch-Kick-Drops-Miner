@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any, Optional
 
 import aiohttp
@@ -22,6 +23,7 @@ class MinerOrchestrator:
         self.kick = KickMiner(self.config, self.events)
         self._notified_campaigns: set[str] = set()
         self._notified_auth_expired: set[str] = set()
+        self._started_at: float = time.time()
         self.events.set_webhook_callback(self._send_discord_webhook)
         self.events.set_alert_callback(self._send_discord_alert)
 
@@ -151,6 +153,7 @@ class MinerOrchestrator:
                 "twitch_campaigns": len(self.twitch.campaigns),
                 "kick_campaigns": len(self.kick.campaigns),
                 "total_claimed_history": len(self.config.claims),
+                "uptime_seconds": int(time.time() - self._started_at),
             },
         }
 

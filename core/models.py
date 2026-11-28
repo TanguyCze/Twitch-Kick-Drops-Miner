@@ -267,6 +267,7 @@ class PlatformMinerState(BaseModel):
     status: MinerStatus = MinerStatus.IDLE
     status_message: str = "Idle"
     watching_channel: Optional[ChannelInfo] = None
+    pinned_channel: Optional[str] = None
     active_campaign: Optional[dict[str, Any]] = None
     active_drop: Optional[dict[str, Any]] = None
     watch_method: str = "streamless"

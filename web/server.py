@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
@@ -108,7 +109,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 async def web_auth_middleware(request: Request, call_next):
     if not WEB_PASSWORD:
         return await call_next(request)
-    if request.url.path in ("/login", "/api/web-auth/login", "/api/web-auth/logout", "/favicon.ico"):
+    if request.url.path in ("/login", "/api/web-auth/login", "/api/web-auth/logout", "/api/health", "/favicon.ico"):
         return await call_next(request)
     if _is_web_authenticated(
         request.cookies.get("miner_session"),
@@ -187,6 +188,7 @@ class SettingsUpdateRequest(BaseModel):
     auto_claim_points: Optional[bool] = None
     enable_badges_emotes: Optional[bool] = None
     prefer_manual_queue: Optional[bool] = None
+    skip_unlinked_campaigns: Optional[bool] = None
     priority_mode: Optional[str] = None
     twitch_priority_only: Optional[bool] = None
     kick_priority_only: Optional[bool] = None
@@ -232,6 +234,16 @@ async def index() -> FileResponse:
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon() -> Response:
     return Response(status_code=204)
+
+
+@app.get("/api/health")
+async def health_check() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "uptime_seconds": int(time.time() - orchestrator._started_at),
+        "twitch": orchestrator.twitch.state.status.value,
+        "kick": orchestrator.kick.state.status.value,
+    }
 
 
 @app.get("/api/status")
@@ -296,6 +308,12 @@ async def queue_campaign(req: QueueCampaignRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(e))
 
 
+@app.delete("/api/claims")
+async def clear_claims_history() -> dict[str, Any]:
+    orchestrator.config.clear_claims()
+    return {"ok": True, "claims": []}
+
+
 @app.post("/api/priority")
 async def update_priority(req: PriorityUpdateRequest) -> dict[str, Any]:
     cfg = orchestrator.config
@@ -315,6 +333,7 @@ async def update_priority(req: PriorityUpdateRequest) -> dict[str, Any]:
     if req.excluded_games is not None:
         cfg.excluded_games = [g.strip() for g in req.excluded_games if g.strip()]
     cfg.save()
+    orchestrator.events.emit("config_updated", cfg.to_dict())
     orchestrator.twitch.wake()
     orchestrator.kick.wake()
     return {"ok": True, "config": cfg.to_dict()}
@@ -374,6 +393,7 @@ async def modify_priority_game(req: PriorityGameActionRequest) -> dict[str, Any]
             target[idx + 1], target[idx] = target[idx], target[idx + 1]
 
     cfg.save()
+    orchestrator.events.emit("config_updated", cfg.to_dict())
     orchestrator.twitch.wake()
     orchestrator.kick.wake()
     return {"ok": True, "config": cfg.to_dict()}
@@ -393,6 +413,7 @@ async def add_manual_queue(req: QueueAddRequest) -> dict[str, Any]:
         target_minutes=req.target_minutes,
         game_name=req.game_name,
     )
+    orchestrator.events.emit("config_updated", orchestrator.config.to_dict())
     orchestrator.twitch.wake()
     orchestrator.kick.wake()
     return {
@@ -407,6 +428,7 @@ async def delete_manual_queue_item(item_id: str) -> dict[str, Any]:
     cfg = orchestrator.config
     cfg.manual_queue = [i for i in cfg.manual_queue if i.id != item_id]
     cfg.save()
+    orchestrator.events.emit("config_updated", cfg.to_dict())
     orchestrator.twitch.wake()
     orchestrator.kick.wake()
     return {
@@ -423,6 +445,7 @@ async def reset_manual_queue_item(item_id: str) -> dict[str, Any]:
             item.finished = False
             item.elapsed_seconds = 0
     cfg.save()
+    orchestrator.events.emit("config_updated", cfg.to_dict())
     orchestrator.twitch.wake()
     orchestrator.kick.wake()
     return {
@@ -441,6 +464,9 @@ async def reorder_manual_queue(req: QueueReorderRequest) -> dict[str, Any]:
             new_list.append(remaining)
     cfg.manual_queue = new_list
     cfg.save()
+    orchestrator.events.emit("config_updated", cfg.to_dict())
+    orchestrator.twitch.wake()
+    orchestrator.kick.wake()
     return {
         "ok": True,
         "queue": [i.model_dump(mode="json") for i in cfg.manual_queue],
@@ -466,6 +492,8 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         cfg.enable_badges_emotes = req.enable_badges_emotes
     if req.prefer_manual_queue is not None:
         cfg.prefer_manual_queue = req.prefer_manual_queue
+    if req.skip_unlinked_campaigns is not None:
+        cfg.skip_unlinked_campaigns = req.skip_unlinked_campaigns
     if req.priority_mode is not None:
         try:
             cfg.priority_mode = PriorityMode(req.priority_mode)
@@ -489,6 +517,7 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
         await orchestrator.kick.reset_http_session()
     if cfg.enable_badges_emotes != old_badges:
         orchestrator.twitch._last_inventory_fetch = 0.0
+    orchestrator.events.emit("config_updated", cfg.to_dict())
     orchestrator.twitch._emit_state()
     orchestrator.kick._emit_state()
     orchestrator.twitch.wake()
@@ -528,6 +557,8 @@ async def import_config(payload: dict[str, Any]) -> dict[str, Any]:
         cfg.enable_badges_emotes = bool(payload["enable_badges_emotes"])
     if "prefer_manual_queue" in payload:
         cfg.prefer_manual_queue = bool(payload["prefer_manual_queue"])
+    if "skip_unlinked_campaigns" in payload:
+        cfg.skip_unlinked_campaigns = bool(payload["skip_unlinked_campaigns"])
     if "twitch_priority_only" in payload:
         cfg.twitch_priority_only = bool(payload["twitch_priority_only"])
     if "kick_priority_only" in payload:
@@ -571,6 +602,7 @@ async def import_config(payload: dict[str, Any]) -> dict[str, Any]:
         await orchestrator.kick.reset_http_session()
     if cfg.enable_badges_emotes != old_badges:
         orchestrator.twitch._last_inventory_fetch = 0.0
+    orchestrator.events.emit("config_updated", cfg.to_dict())
     orchestrator.twitch._emit_state()
     orchestrator.kick._emit_state()
     orchestrator.twitch.wake()

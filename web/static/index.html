@@ -50,7 +50,7 @@
             Twitch & Kick Drops Miner
             <span id="ws-badge" class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30">Connecting...</span>
           </h1>
-          <p class="text-xs text-slate-400">Stream-less Auto-Miner • Auto-Claim • Auto-Switch • Priority Queue</p>
+          <p class="text-xs text-slate-400">Stream-less Auto-Miner • Auto-Claim • Auto-Switch • Priority Queue <span id="nav-uptime" class="text-[11px] text-slate-500 ml-1"></span></p>
         </div>
       </div>
 
@@ -76,10 +76,13 @@
           <span>🔄</span> Refresh
         </button>
         <button onclick="claimAllReady()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 transition flex items-center gap-1.5">
-          <span>✨</span> Claim Ready
+          <span>✨</span> Claim Ready <span id="nav-claim-ready-badge" class="hidden px-1.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 font-black text-[10px]">0</span>
         </button>
         <button onclick="openModal('auth-modal')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 transition flex items-center gap-1.5">
           <span>🔑</span> Accounts
+        </button>
+        <button onclick="toggleBrowserNotifications()" id="btn-browser-notif" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition" title="Toggle desktop claim notifications">
+          🔕
         </button>
         <button onclick="openModal('settings-modal')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
           ⚙️ Settings
@@ -179,7 +182,7 @@
                 <span class="text-[11px] uppercase tracking-wider font-semibold text-slate-400">Active Stream</span>
                 <div class="flex items-center gap-2">
                   <span id="twitch-last-ping" class="text-[11px] text-slate-500">HLS Stream-less</span>
-                  <button onclick="forceSwitchChannel('twitch')" class="text-xs px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition" title="Re-evaluate & switch to best channel">
+                  <button id="twitch-switch-btn" onclick="forceSwitchChannel('twitch')" class="text-xs px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition" title="Re-evaluate & switch to best channel">
                     ⏭️ Auto-Switch
                   </button>
                 </div>
@@ -275,7 +278,7 @@
                 <span class="text-[11px] uppercase tracking-wider font-semibold text-slate-400">Active Stream</span>
                 <div class="flex items-center gap-2">
                   <span id="kick-last-ping" class="text-[11px] text-slate-500">Viewer WebSocket</span>
-                  <button onclick="forceSwitchChannel('kick')" class="text-xs px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition" title="Re-evaluate & switch to best channel">
+                  <button id="kick-switch-btn" onclick="forceSwitchChannel('kick')" class="text-xs px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition" title="Re-evaluate & switch to best channel">
                     ⏭️ Auto-Switch
                   </button>
                 </div>
@@ -350,11 +353,13 @@
           <div class="h-5 w-[1px] bg-slate-700 mx-1"></div>
 
           <button onclick="setCampaignFilter('status', 'active')" id="camp-stat-active" class="camp-stat-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-700 text-white">Active & In-Progress</button>
+          <button onclick="setCampaignFilter('status', 'in_progress')" id="camp-stat-in_progress" class="camp-stat-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400">⏳ In-Progress</button>
           <button onclick="setCampaignFilter('status', 'priority')" id="camp-stat-priority" class="camp-stat-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400">★ Priority Only</button>
           <button onclick="setCampaignFilter('status', 'all')" id="camp-stat-all" class="camp-stat-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400">All (Incl. Completed)</button>
         </div>
 
         <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <span id="campaigns-showing-count" class="text-[11px] text-slate-400 px-1"></span>
           <select
             id="campaign-sort"
             onchange="renderCampaigns()"
@@ -366,13 +371,16 @@
             <option value="remaining_asc">Sort: Shortest Time Left</option>
             <option value="game_asc">Sort: Game Name (A–Z)</option>
           </select>
-          <input
-            type="text"
-            id="campaign-search"
-            oninput="renderCampaigns()"
-            placeholder="Search game or campaign..."
-            class="w-full sm:w-56 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
-          />
+          <div class="relative w-full sm:w-56">
+            <input
+              type="text"
+              id="campaign-search"
+              oninput="renderCampaigns()"
+              placeholder="Search game or campaign..."
+              class="w-full bg-slate-950 border border-slate-700 rounded-xl pl-3 pr-7 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+            />
+            <button id="btn-clear-camp-search" onclick="clearCampaignSearch()" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs px-1" title="Clear search">✕</button>
+          </div>
         </div>
       </div>
 
@@ -419,7 +427,7 @@
           </label>
 
           <div class="flex gap-2">
-            <input type="text" id="input-twitch-prio" list="datalist-twitch-games" placeholder="Add Twitch game name..." class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white" />
+            <input type="text" id="input-twitch-prio" list="datalist-twitch-games" placeholder="Add Twitch game name..." onkeydown="if(event.key==='Enter'){modifyPriorityGame('twitch', this.value, 'add'); this.value='';}" class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white" />
             <datalist id="datalist-twitch-games"></datalist>
             <button onclick="modifyPriorityGame('twitch', document.getElementById('input-twitch-prio').value, 'add'); document.getElementById('input-twitch-prio').value='';" class="px-3 py-1.5 bg-twitch hover:bg-twitch-hover text-white rounded-xl text-xs font-bold transition">
               + Add
@@ -446,7 +454,7 @@
           </label>
 
           <div class="flex gap-2">
-            <input type="text" id="input-kick-prio" list="datalist-kick-games" placeholder="Add Kick game name..." class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white" />
+            <input type="text" id="input-kick-prio" list="datalist-kick-games" placeholder="Add Kick game name..." onkeydown="if(event.key==='Enter'){modifyPriorityGame('kick', this.value, 'add'); this.value='';}" class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white" />
             <datalist id="datalist-kick-games"></datalist>
             <button onclick="modifyPriorityGame('kick', document.getElementById('input-kick-prio').value, 'add'); document.getElementById('input-kick-prio').value='';" class="px-3 py-1.5 bg-kick hover:bg-kick-hover text-slate-950 rounded-xl text-xs font-bold transition">
               + Add
@@ -466,7 +474,7 @@
           </div>
 
           <div class="flex gap-2">
-            <input type="text" id="input-exclude-game" placeholder="Exclude game name..." class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white" />
+            <input type="text" id="input-exclude-game" placeholder="Exclude game name..." onkeydown="if(event.key==='Enter'){modifyPriorityGame('exclude', this.value, 'add'); this.value='';}" class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white" />
             <button onclick="modifyPriorityGame('exclude', document.getElementById('input-exclude-game').value, 'add'); document.getElementById('input-exclude-game').value='';" class="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition">
               Block
             </button>
@@ -492,8 +500,8 @@
         </div>
 
         <div class="flex flex-wrap gap-2">
-          <input type="text" id="queue-url-input" placeholder="https://kick.com/streamer or https://twitch.tv/streamer" class="flex-1 min-w-[240px] bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white" />
-          <input type="number" id="queue-mins-input" value="120" min="0" placeholder="Minutes (0=inf)" class="w-32 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+          <input type="text" id="queue-url-input" placeholder="https://kick.com/streamer or https://twitch.tv/streamer" onkeydown="if(event.key==='Enter'){addManualQueueItem();}" class="flex-1 min-w-[240px] bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white" />
+          <input type="number" id="queue-mins-input" value="120" min="0" placeholder="Minutes (0=inf)" onkeydown="if(event.key==='Enter'){addManualQueueItem();}" class="w-32 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
           <button onclick="addManualQueueItem()" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition">
             + Add Channel to Queue
           </button>
@@ -508,11 +516,28 @@
     <section id="tab-claims" class="hidden space-y-6">
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
-          <h3 class="font-bold text-base text-white">🏆 Claimed Rewards History</h3>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-bold text-base text-white">🏆 Claimed Rewards History</h3>
+            <div class="flex items-center gap-1.5">
+              <button onclick="exportClaimsCsv()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition">⬇️ CSV</button>
+              <button onclick="clearClaimsHistory()" class="px-2.5 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 border border-rose-800/40 text-xs font-semibold transition">🗑️ Clear</button>
+            </div>
+          </div>
           <div id="full-claims-list" class="space-y-2.5 max-h-[550px] overflow-y-auto pr-1"></div>
         </div>
         <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4">
-          <h3 class="font-bold text-base text-white">📜 Full System Log</h3>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-bold text-base text-white">📜 Full System Log</h3>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <input type="text" id="full-log-search" oninput="renderLogs()" placeholder="Search logs..." class="w-36 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-indigo-500" />
+              <select id="full-log-level" onchange="renderLogs()" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200">
+                <option value="all">All Levels</option>
+                <option value="claim">Claims Only</option>
+                <option value="warn">Warnings &amp; Errors</option>
+              </select>
+              <button onclick="downloadLogsTxt()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition">⬇️ Download</button>
+            </div>
+          </div>
           <div id="full-logs-list" class="font-mono text-xs space-y-1.5 bg-slate-950 p-3.5 rounded-xl border border-slate-800 max-h-[550px] overflow-y-auto"></div>
         </div>
       </div>
@@ -521,7 +546,7 @@
   </main>
 
   <!-- ACCOUNTS / AUTH MODAL -->
-  <div id="auth-modal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+  <div id="auth-modal" onclick="if(event.target===this) closeModal('auth-modal')" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto">
       <div class="flex items-center justify-between border-b border-slate-800 pb-3">
         <h2 class="font-bold text-lg text-white">🔑 Platform Accounts & Authentication</h2>
@@ -593,7 +618,7 @@
   </div>
 
   <!-- SETTINGS MODAL -->
-  <div id="settings-modal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+  <div id="settings-modal" onclick="if(event.target===this) closeModal('settings-modal')" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 space-y-5">
       <div class="flex items-center justify-between border-b border-slate-800 pb-3">
         <h2 class="font-bold text-lg text-white">⚙️ Miner Settings</h2>
@@ -630,6 +655,11 @@
         <label class="flex items-center gap-2 text-slate-300 cursor-pointer pt-1">
           <input type="checkbox" id="set-badges-emotes" class="w-4 h-4 accent-indigo-500 rounded" />
           Include Twitch Badge & Emote Drops
+        </label>
+
+        <label class="flex items-center gap-2 text-slate-300 cursor-pointer">
+          <input type="checkbox" id="set-skip-unlinked" class="w-4 h-4 accent-indigo-500 rounded" />
+          Skip campaigns with unlinked game accounts
         </label>
 
         <div class="pt-2 border-t border-slate-800/80 flex items-center justify-between">
@@ -673,6 +703,94 @@
     let allCampaigns = [];
     let campaignFilters = { platform: 'all', status: 'active' };
     let logFilter = 'all';
+    let expandedChannelCards = new Set();
+    let serverUptimeBase = 0;
+    let serverUptimeSyncAt = 0;
+    let browserNotifEnabled = localStorage.getItem('browser_notif') === '1';
+
+    function formatDurationShort(totalSecs) {
+      const s = Math.max(0, Math.floor(totalSecs || 0));
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      if (d > 0) return `${d}d ${h}h`;
+      if (h > 0) return `${h}h ${m}m`;
+      if (m > 0) return `${m}m`;
+      return `${s}s`;
+    }
+
+    function updateUptimeDisplay() {
+      const el = document.getElementById('nav-uptime');
+      if (!el || !serverUptimeSyncAt) return;
+      const elapsed = Math.floor((Date.now() - serverUptimeSyncAt) / 1000);
+      el.innerText = `• Up ${formatDurationShort(serverUptimeBase + elapsed)}`;
+    }
+
+    function updateHeartbeatDisplay(prefix, state) {
+      const el = document.getElementById(`${prefix}-last-ping`);
+      if (!el) return;
+      const defaultLabel = prefix === 'twitch' ? 'HLS Stream-less' : 'Viewer WebSocket';
+      if (!state || !state.watching_channel || !state.last_watch_ping) {
+        el.innerText = defaultLabel;
+        el.className = 'text-[11px] text-slate-500';
+        return;
+      }
+      const ageSecs = Math.max(0, Math.floor((Date.now() - new Date(state.last_watch_ping).getTime()) / 1000));
+      el.innerText = `● Heartbeat ${ageSecs}s ago`;
+      el.className = ageSecs <= 180 ? 'text-[11px] text-emerald-400 font-medium' : 'text-[11px] text-amber-300 font-medium';
+    }
+
+    function updateDocumentTitle() {
+      const parts = [];
+      for (const [label, st] of [['Twitch', appState.twitch], ['Kick', appState.kick]]) {
+        if (st && (st.status || '').toLowerCase() === 'watching' && st.watching_channel) {
+          if (st.active_drop && typeof st.active_drop.progress_percent === 'number') {
+            parts.push(`${st.active_drop.progress_percent}% ${st.watching_channel.game_name || label}`);
+          } else {
+            parts.push(st.watching_channel.game_name || st.watching_channel.display_name || label);
+          }
+        }
+      }
+      document.title = parts.length ? `⚡ ${parts.join(' • ')} | Drops Miner` : 'Twitch & Kick Drops Miner';
+    }
+
+    function updateBrowserNotifButton() {
+      const btn = document.getElementById('btn-browser-notif');
+      if (!btn) return;
+      const granted = typeof Notification !== 'undefined' && Notification.permission === 'granted';
+      const active = browserNotifEnabled && granted;
+      btn.innerText = active ? '🔔' : '🔕';
+      btn.className = active
+        ? 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 transition'
+        : 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition';
+      btn.title = active ? 'Desktop claim alerts enabled (click to mute)' : 'Enable desktop notifications when drops are claimed';
+    }
+
+    async function toggleBrowserNotifications() {
+      if (typeof Notification === 'undefined') {
+        showToast('Browser notifications are not supported here', 'error');
+        return;
+      }
+      if (!browserNotifEnabled) {
+        let perm = Notification.permission;
+        if (perm !== 'granted') {
+          perm = await Notification.requestPermission();
+        }
+        if (perm !== 'granted') {
+          showToast('Notification permission denied by browser', 'error');
+          updateBrowserNotifButton();
+          return;
+        }
+        browserNotifEnabled = true;
+        localStorage.setItem('browser_notif', '1');
+        showToast('Desktop claim notifications enabled!', 'claim');
+      } else {
+        browserNotifEnabled = false;
+        localStorage.setItem('browser_notif', '0');
+        showToast('Desktop claim notifications muted');
+      }
+      updateBrowserNotifButton();
+    }
 
     function escHtml(s) {
       return String(s ?? '')
@@ -783,16 +901,25 @@
       // Watching Channel Box
       const chBox = document.getElementById(`${prefix}-channel-box`);
       const ch = state.watching_channel;
+      const isPinned = Boolean(
+        ch && state.pinned_channel && state.pinned_channel.toLowerCase() === ch.username.toLowerCase()
+      );
+      const switchBtn = document.getElementById(`${prefix}-switch-btn`);
+      if (switchBtn) {
+        switchBtn.innerText = isPinned ? '🔓 Unpin / Auto' : '⏭️ Auto-Switch';
+        switchBtn.title = isPinned ? 'Return to automatic Priority Queue switching' : 'Re-evaluate & switch to best channel';
+      }
       if (ch) {
         const accent = prefix === 'twitch' ? 'text-twitch' : 'text-kick';
         chBox.innerHTML = `
           <div class="flex items-center gap-3 min-w-0">
             <div class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0"></div>
             <div class="min-w-0">
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-2 flex-wrap">
                 <a href="${escHtml(ch.url)}" target="_blank" class="font-bold text-sm text-white hover:underline truncate">${escHtml(ch.display_name)}</a>
                 <span class="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">👁️ ${(ch.viewers || 0).toLocaleString()}</span>
                 ${ch.acl_based ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300">ACL</span>' : ''}
+                ${isPinned ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold">📌 Pinned</span>' : ''}
               </div>
               <div class="text-xs ${accent} font-medium truncate">${escHtml(ch.game_name || 'Live Stream')}</div>
             </div>
@@ -802,6 +929,7 @@
       } else {
         chBox.innerHTML = `<div class="text-xs text-slate-500 py-1.5">No stream currently active</div>`;
       }
+      updateHeartbeatDisplay(prefix, state);
 
       // Session Watch Time & Claimed Stats
       const sessStats = document.getElementById(`${prefix}-session-stats`);
@@ -818,9 +946,18 @@
       const etaEl = document.getElementById(`${prefix}-drop-eta`);
       const drop = state.active_drop;
       const camp = state.active_campaign;
+      const unlinkedHtml = (camp && camp.account_linked === false)
+        ? `<div class="mt-2 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] text-amber-300 flex items-center justify-between gap-2">
+             <span>⚠️ Game account not linked — drops won't credit until linked</span>
+             ${camp.account_link_url ? `<a href="${escHtml(camp.account_link_url)}" target="_blank" class="underline font-bold shrink-0">Link Account ↗</a>` : ''}
+           </div>`
+        : '';
       if (drop) {
         const barColor = prefix === 'twitch' ? 'bg-twitch' : 'bg-kick';
-        etaEl.innerText = `${drop.remaining_minutes}m remaining`;
+        const etaTime = drop.remaining_minutes > 0
+          ? new Date(Date.now() + drop.remaining_minutes * 60000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : null;
+        etaEl.innerText = etaTime ? `${drop.remaining_minutes}m remaining (~${etaTime})` : `${drop.remaining_minutes}m remaining`;
         dropBox.innerHTML = `
           <div class="flex items-center gap-3">
             ${drop.image_url ? `<img src="${escHtml(drop.image_url)}" class="w-11 h-11 rounded-lg object-cover bg-slate-900 border border-slate-700 shrink-0" />` : ''}
@@ -835,17 +972,20 @@
               <div class="text-[11px] text-slate-400 truncate">Campaign: ${camp ? escHtml(camp.name) : ''}</div>
             </div>
           </div>
+          ${unlinkedHtml}
         `;
       } else if (camp) {
         etaEl.innerText = `${camp.overall_progress}% overall`;
         dropBox.innerHTML = `
           <div class="text-xs text-slate-300 font-medium">${escHtml(camp.name)} (${escHtml(camp.game_name)})</div>
           <div class="text-[11px] text-slate-500 mt-1">All timed drops in this campaign are either claimed or awaiting progress sync.</div>
+          ${unlinkedHtml}
         `;
       } else {
         etaEl.innerText = '';
         dropBox.innerHTML = `<div class="text-xs text-slate-500 py-1.5">No active drop session</div>`;
       }
+      updateDocumentTitle();
     }
 
     function renderDashboard() {
@@ -867,6 +1007,8 @@
       document.getElementById('set-webhook').value = cfg.discord_webhook_url || '';
       document.getElementById('set-proxy').value = cfg.proxy || '';
       document.getElementById('set-badges-emotes').checked = Boolean(cfg.enable_badges_emotes);
+      const skipUnlinkedEl = document.getElementById('set-skip-unlinked');
+      if (skipUnlinkedEl) skipUnlinkedEl.checked = Boolean(cfg.skip_unlinked_campaigns);
       document.getElementById('select-priority-mode').value = cfg.priority_mode || 'priority_first';
       document.getElementById('toggle-prefer-manual-queue').checked = Boolean(cfg.prefer_manual_queue);
       const tPrioOnly = document.getElementById('toggle-twitch-prio-only');
@@ -883,8 +1025,8 @@
     }
 
     function renderLogs() {
-      const logs = (appState.logs || []).filter(l => logFilter === 'all' || l.platform === logFilter);
-      const html = logs.slice(-80).reverse().map(l => {
+      const baseLogs = (appState.logs || []).filter(l => logFilter === 'all' || l.platform === logFilter);
+      const formatLogLine = (l) => {
         const time = new Date(l.timestamp).toLocaleTimeString();
         const badgeColor = l.platform === 'twitch'
           ? 'text-twitch'
@@ -899,10 +1041,21 @@
           ? 'text-emerald-300 font-bold'
           : 'text-slate-300';
         return `<div class="flex gap-2 leading-relaxed"><span class="text-slate-600 shrink-0">${escHtml(time)}</span><span class="${badgeColor} font-bold shrink-0">[${escHtml((l.platform || 'sys').toUpperCase())}]</span><span class="${msgColor} break-all">${escHtml(l.message)}</span></div>`;
-      }).join('');
+      };
 
-      document.getElementById('dashboard-log-box').innerHTML = html || '<div class="text-slate-600">No logs yet...</div>';
-      document.getElementById('full-logs-list').innerHTML = html || '<div class="text-slate-600">No logs yet...</div>';
+      const dashHtml = baseLogs.slice(-80).reverse().map(formatLogLine).join('');
+      document.getElementById('dashboard-log-box').innerHTML = dashHtml || '<div class="text-slate-600">No logs yet...</div>';
+
+      const searchQ = (document.getElementById('full-log-search')?.value || '').toLowerCase().trim();
+      const levelFilter = document.getElementById('full-log-level')?.value || 'all';
+      const fullFiltered = baseLogs.filter(l => {
+        if (levelFilter === 'claim' && l.category !== 'claim') return false;
+        if (levelFilter === 'warn' && l.level !== 'warn' && l.level !== 'error') return false;
+        if (searchQ && !(l.message || '').toLowerCase().includes(searchQ) && !(l.platform || '').toLowerCase().includes(searchQ)) return false;
+        return true;
+      });
+      const fullHtml = fullFiltered.slice().reverse().map(formatLogLine).join('');
+      document.getElementById('full-logs-list').innerHTML = fullHtml || '<div class="text-slate-600">No logs match current filter...</div>';
     }
 
     function renderClaims() {
@@ -996,8 +1149,10 @@
               ${item.game_name ? `<span class="text-slate-400">(${escHtml(item.game_name)})</span>` : ''}
               ${statusBadge}
             </div>
-            <div class="flex items-center gap-3">
+            <div class="flex items-center gap-2">
               <span class="font-mono text-slate-300">${targetText}</span>
+              ${idx > 0 ? `<button onclick="moveManualQueueItem(${escAttrJs(item.id)}, -1)" class="px-1.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg" title="Move Up">▲</button>` : ''}
+              ${idx < queue.length - 1 ? `<button onclick="moveManualQueueItem(${escAttrJs(item.id)}, 1)" class="px-1.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg" title="Move Down">▼</button>` : ''}
               <button onclick="switchChannelTo(${escAttrJs(item.platform)}, ${escAttrJs(item.username)})" class="px-2.5 py-1 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 rounded-lg font-semibold">▶ Watch Now</button>
               ${item.finished ? `<button onclick="resetQueueItem(${escAttrJs(item.id)})" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg">↺ Reset</button>` : ''}
               <button onclick="deleteQueueItem(${escAttrJs(item.id)})" class="px-2 py-1 bg-rose-950/60 hover:bg-rose-900 text-rose-300 rounded-lg">✕</button>
@@ -1007,13 +1162,35 @@
       }).join('');
     }
 
+    function updateClaimReadyBadge() {
+      const badge = document.getElementById('nav-claim-ready-badge');
+      if (!badge) return;
+      let readyCount = 0;
+      for (const c of allCampaigns) {
+        for (const d of (c.drops || [])) {
+          if (!d.is_claimed && d.can_claim) readyCount++;
+        }
+      }
+      if (readyCount > 0) {
+        badge.innerText = readyCount;
+        badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+      }
+    }
+
     async function fetchCampaigns() {
       try {
         const res = await fetch('/api/campaigns');
+        if (res.status === 401) {
+          location.href = '/login';
+          return;
+        }
         const data = await res.json();
         allCampaigns = data.campaigns || [];
         if (data.available_games) appState.available_games = data.available_games;
         document.getElementById('nav-campaign-count').innerText = allCampaigns.length;
+        updateClaimReadyBadge();
         renderCampaigns();
         renderPriorityLists();
       } catch (e) {
@@ -1031,7 +1208,7 @@
             : 'camp-plat-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700';
         });
       } else if (key === 'status') {
-        ['active', 'priority', 'all'].forEach(s => {
+        ['active', 'in_progress', 'priority', 'all'].forEach(s => {
           const btn = document.getElementById(`camp-stat-${s}`);
           if (!btn) return;
           btn.className = s === val
@@ -1039,6 +1216,18 @@
             : 'camp-stat-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-400';
         });
       }
+      renderCampaigns();
+    }
+
+    function clearCampaignSearch() {
+      const inp = document.getElementById('campaign-search');
+      if (inp) inp.value = '';
+      renderCampaigns();
+    }
+
+    function toggleChannelExpand(campId) {
+      if (expandedChannelCards.has(campId)) expandedChannelCards.delete(campId);
+      else expandedChannelCards.add(campId);
       renderCampaigns();
     }
 
@@ -1058,6 +1247,8 @@
     function renderCampaigns() {
       const grid = document.getElementById('campaigns-grid');
       const q = (document.getElementById('campaign-search')?.value || '').toLowerCase().trim();
+      const clearBtn = document.getElementById('btn-clear-camp-search');
+      if (clearBtn) clearBtn.classList.toggle('hidden', q.length === 0);
       const sortMode = document.getElementById('campaign-sort')?.value || 'default';
       const tPrio = (appState.config?.twitch_priority_games || []).map(g => g.toLowerCase());
       const kPrio = (appState.config?.kick_priority_games || []).map(g => g.toLowerCase());
@@ -1071,10 +1262,14 @@
           ? (tPrio.includes(gLow) || tPrio.includes(cLow))
           : (kPrio.includes(gLow) || kPrio.includes(cLow));
         if (campaignFilters.status === 'active' && c.finished) return false;
+        if (campaignFilters.status === 'in_progress' && (c.finished || !((c.overall_progress || 0) > 0))) return false;
         if (campaignFilters.status === 'priority' && !inPrio) return false;
         if (q && !cLow.includes(q) && !gLow.includes(q)) return false;
         return true;
       });
+
+      const showingEl = document.getElementById('campaigns-showing-count');
+      if (showingEl) showingEl.innerText = `Showing ${filtered.length} of ${allCampaigns.length}`;
 
       filtered.sort((a, b) => {
         if (sortMode === 'ending_soon') {
@@ -1154,11 +1349,19 @@
           `;
         }).join('');
 
-        const channelsHtml = (c.allowed_channels || []).slice(0, 6).map(ch => `
+        const allChs = c.allowed_channels || [];
+        const isExpanded = expandedChannelCards.has(c.id);
+        const visibleChs = isExpanded ? allChs : allChs.slice(0, 6);
+        const moreCount = allChs.length - visibleChs.length;
+        const channelsHtml = visibleChs.map(ch => `
           <button onclick="switchChannelTo(${escAttrJs(c.platform)}, ${escAttrJs(ch.username)})" class="text-[11px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
             📺 ${escHtml(ch.display_name)}
           </button>
-        `).join('');
+        `).join('') + (
+          allChs.length > 6
+            ? `<button onclick="toggleChannelExpand(${escAttrJs(c.id)})" class="text-[11px] px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-indigo-300 border border-indigo-500/30 transition">${isExpanded ? 'Show less' : `+${moreCount} more`}</button>`
+            : ''
+        );
 
         return `
           <div class="bg-slate-900/95 border ${borderCol} rounded-2xl p-4 flex flex-col justify-between space-y-4">
@@ -1230,6 +1433,7 @@
         discord_webhook_url: document.getElementById('set-webhook').value,
         proxy: document.getElementById('set-proxy').value,
         enable_badges_emotes: document.getElementById('set-badges-emotes').checked,
+        skip_unlinked_campaigns: document.getElementById('set-skip-unlinked').checked,
       };
       const res = await fetch('/api/settings', {
         method: 'POST',
@@ -1372,6 +1576,67 @@
         appState.config.manual_queue = data.queue;
         renderManualQueue();
       }
+    }
+
+    async function moveManualQueueItem(id, delta) {
+      const queue = [...(appState.config?.manual_queue || [])];
+      const idx = queue.findIndex(i => i.id === id);
+      const targetIdx = idx + delta;
+      if (idx < 0 || targetIdx < 0 || targetIdx >= queue.length) return;
+      [queue[idx], queue[targetIdx]] = [queue[targetIdx], queue[idx]];
+      const item_ids = queue.map(i => i.id);
+      const res = await fetch('/api/queue/reorder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item_ids }),
+      });
+      const data = await res.json();
+      if (data.queue) {
+        appState.config.manual_queue = data.queue;
+        renderManualQueue();
+      }
+    }
+
+    function exportClaimsCsv() {
+      const claims = appState.claims || [];
+      const escCsv = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const rows = [['Platform', 'Game', 'Campaign', 'Reward', 'Claimed At'].map(escCsv).join(',')];
+      for (const c of claims) {
+        rows.push([c.platform, c.game_name, c.campaign_name, c.reward_name, c.claimed_at].map(escCsv).join(','));
+      }
+      const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `drops-claims-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Exported claims history CSV!');
+    }
+
+    async function clearClaimsHistory() {
+      if (!confirm('Clear saved claim history?')) return;
+      const res = await fetch('/api/claims', { method: 'DELETE' });
+      if (res.ok) {
+        appState.claims = [];
+        renderClaims();
+        document.getElementById('stat-total-claims').innerText = '0 rewards';
+        showToast('Cleared claim history');
+      }
+    }
+
+    function downloadLogsTxt() {
+      const lines = (appState.logs || []).map(l =>
+        `[${l.timestamp}] [${(l.platform || 'sys').toUpperCase()}] [${(l.level || 'info').toUpperCase()}] ${l.message}`
+      );
+      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `drops-miner-logs-${new Date().toISOString().slice(0, 10)}.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Downloaded system logs!');
     }
 
     async function refreshAllCampaigns() {
@@ -1543,6 +1808,11 @@
         }
         const data = await res.json();
         appState = { ...appState, ...data };
+        if (appState.stats && typeof appState.stats.uptime_seconds === 'number') {
+          serverUptimeBase = appState.stats.uptime_seconds;
+          serverUptimeSyncAt = Date.now();
+          updateUptimeDisplay();
+        }
         renderDashboard();
       } catch (e) {
         console.error(e);
@@ -1564,6 +1834,12 @@
           const msg = JSON.parse(evt.data);
           if (msg.type === 'init') {
             appState = { ...appState, ...msg.data };
+            if (appState.stats && typeof appState.stats.uptime_seconds === 'number') {
+              serverUptimeBase = appState.stats.uptime_seconds;
+              serverUptimeSyncAt = Date.now();
+              updateUptimeDisplay();
+            }
+            updateBrowserNotifButton();
             renderDashboard();
           } else if (msg.type === 'state_twitch') {
             appState.twitch = msg.data;
@@ -1578,7 +1854,17 @@
           } else if (msg.type === 'claim') {
             appState.claims.unshift(msg.data);
             renderClaims();
+            document.getElementById('stat-total-claims').innerText = `${appState.claims.length} rewards`;
             showToast(`🎁 Claimed ${msg.data.reward_name} (${msg.data.game_name})!`, 'claim');
+            if (browserNotifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              new Notification(`🎁 ${(msg.data.platform || '').toUpperCase()} Drop Claimed!`, {
+                body: `${msg.data.reward_name} — ${msg.data.game_name}`,
+              });
+            }
+          } else if (msg.type === 'config_updated') {
+            appState.config = msg.data;
+            renderDashboard();
+            renderCampaigns();
           } else if (msg.type === 'campaigns_updated') {
             fetchCampaigns();
           }
@@ -1598,7 +1884,21 @@
       };
     }
 
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeModal('auth-modal');
+        closeModal('settings-modal');
+      }
+    });
+
+    setInterval(() => {
+      updateHeartbeatDisplay('twitch', appState.twitch);
+      updateHeartbeatDisplay('kick', appState.kick);
+      updateUptimeDisplay();
+    }, 1000);
+
     // Boot
+    updateBrowserNotifButton();
     fetchStatus();
     fetchCampaigns();
     connectWebSocket();
