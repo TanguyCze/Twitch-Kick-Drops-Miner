@@ -86,6 +86,8 @@ class KickMiner:
         self._last_channel_check: float = 0.0
         self._watch_interval_sec: int = 120
         self._suppressed_claims: set[str] = set()
+        self._claimed_drop_keys: set[str] = set()
+        self._claiming_drop_keys: set[str] = set()
         self._curl_proxy: str = ""
         self._pinned_channel: Optional[ChannelInfo] = None
         self._last_logged_counts: tuple[int, int] = (-1, -1)
@@ -396,6 +398,10 @@ class KickMiner:
         self.state.status = MinerStatus.AUTH_REQUIRED
         self.state.status_message = "Authentication required"
         self.campaigns.clear()
+        self._campaigns_by_id.clear()
+        self._claimed_drop_keys.clear()
+        self._claiming_drop_keys.clear()
+        self._suppressed_claims.clear()
         self._emit_state()
         self.events.log("Logged out of Kick.", platform="kick")
 
@@ -528,11 +534,15 @@ class KickMiner:
                         if rid:
                             prog_rewards_map[rid] = pr
 
+                prev_camp = self._campaigns_by_id.get(cid)
+                prev_drops = {d.id: d for d in prev_camp.drops} if prev_camp else {}
                 drops_list: list[DropReward] = []
                 for r_raw in c.get("rewards") or c.get("drops") or []:
                     if not isinstance(r_raw, dict) or r_raw.get("id") is None:
                         continue
                     rid = str(r_raw["id"])
+                    claim_key = f"{cid}:{rid}"
+                    prev_drop = prev_drops.get(rid)
                     pr_match = prog_rewards_map.get(rid, {})
 
                     req_units = int(
@@ -547,14 +557,20 @@ class KickMiner:
                         if 0 < win_mins < req_units:
                             req_units = win_mins
 
+                    pr_status = str(pr_match.get("status") or r_raw.get("status") or "").lower()
                     is_claimed = bool(
                         r_raw.get("claimed")
                         or r_raw.get("is_claimed")
                         or pr_match.get("claimed")
                         or pr_match.get("is_claimed")
+                        or pr_match.get("claimed_at")
+                        or pr_status == "claimed"
+                        or (prev_drop and prev_drop.is_claimed)
+                        or claim_key in self._claimed_drop_keys
                     )
 
                     if is_claimed:
+                        self._claimed_drop_keys.add(claim_key)
                         cur_mins = req_units
                     elif prog_units > 0:
                         cur_mins = min(prog_units, req_units) if req_units > 0 else prog_units
@@ -651,10 +667,13 @@ class KickMiner:
             self.events.log(f"Error fetching Kick campaigns: {e}", platform="kick", level="error")
 
     async def claim_drop(self, camp: DropCampaign, drop: DropReward) -> bool:
-        if drop.is_claimed:
-            return True
         supp_key = f"{camp.id}:{drop.id}"
-        if supp_key in self._suppressed_claims:
+        if drop.is_claimed or supp_key in self._claimed_drop_keys:
+            drop.is_claimed = True
+            drop.can_claim = False
+            drop.current_minutes = drop.required_minutes
+            return False
+        if supp_key in self._suppressed_claims or supp_key in self._claiming_drop_keys:
             return False
 
         payload: dict[str, Any] = {
@@ -664,6 +683,7 @@ class KickMiner:
         if drop.claim_id:
             payload["claim_id"] = drop.claim_id
 
+        self._claiming_drop_keys.add(supp_key)
         try:
             resp = await self._request_json(
                 "POST",
@@ -673,10 +693,14 @@ class KickMiner:
                 json_body=payload,
             )
             success = False
+            already_claimed = False
             if isinstance(resp, dict):
-                if resp.get("success") is True:
+                msg_low = str(resp.get("message") or "").lower()
+                if "already" in msg_low and "claim" in msg_low:
+                    already_claimed = True
+                elif resp.get("success") is True:
                     success = True
-                elif isinstance(resp.get("message"), str) and "success" in resp["message"].lower():
+                elif "success" in msg_low:
                     success = True
                 elif isinstance(resp.get("data"), dict) and resp["data"].get("id") is not None:
                     success = True
@@ -690,39 +714,64 @@ class KickMiner:
                     )
                     return False
 
+            if already_claimed:
+                drop.is_claimed = True
+                drop.can_claim = False
+                drop.current_minutes = drop.required_minutes
+                self._claimed_drop_keys.add(supp_key)
+                self._update_active_drop_state()
+                self.events.emit("campaigns_updated", {"platform": "kick"})
+                self._emit_state()
+                return False
+
             if success:
                 drop.is_claimed = True
                 drop.can_claim = False
                 drop.current_minutes = drop.required_minutes
-                self.state.drops_claimed_session += 1
-                rec = self.config.record_claim(
+                self._claimed_drop_keys.add(supp_key)
+                rec, created = self.config.record_claim(
                     Platform.KICK,
                     camp.name,
                     camp.game_name,
                     drop.name,
                     drop.image_url,
+                    campaign_id=camp.id,
+                    drop_id=drop.id,
                 )
-                self.events.log(
-                    f"🎁 Claimed Kick Drop: {drop.name} ({camp.game_name})!",
-                    platform="kick",
-                    category="claim",
-                )
-                self.events.emit("claim", rec.model_dump(mode="json"))
+                if created:
+                    self.state.drops_claimed_session += 1
+                    self.events.log(
+                        f"🎁 Claimed Kick Drop: {drop.name} ({camp.game_name})!",
+                        platform="kick",
+                        category="claim",
+                    )
+                    self.events.emit("claim", rec.model_dump(mode="json"))
+                    if camp.finished:
+                        self.events.emit(
+                            "campaign_completed",
+                            {
+                                "platform": "kick",
+                                "campaign_id": camp.id,
+                                "campaign_name": camp.name,
+                                "game_name": camp.game_name,
+                                "image_url": camp.image_url,
+                            },
+                        )
+                self._update_active_drop_state()
                 self.events.emit("campaigns_updated", {"platform": "kick"})
                 self._emit_state()
-                if camp.finished:
-                    self.events.emit(
-                        "campaign_completed",
-                        {
-                            "platform": "kick",
-                            "campaign_id": camp.id,
-                            "campaign_name": camp.name,
-                            "game_name": camp.game_name,
-                            "image_url": camp.image_url,
-                        },
-                    )
-                return True
+                return created
         except Exception as e:
+            err_low = str(e).lower()
+            if "already" in err_low and "claim" in err_low:
+                drop.is_claimed = True
+                drop.can_claim = False
+                drop.current_minutes = drop.required_minutes
+                self._claimed_drop_keys.add(supp_key)
+                self._update_active_drop_state()
+                self.events.emit("campaigns_updated", {"platform": "kick"})
+                self._emit_state()
+                return False
             await self._check_auth_on_401(e)
             if not camp.account_linked and camp.account_link_url:
                 self._suppressed_claims.add(supp_key)
@@ -733,6 +782,8 @@ class KickMiner:
                 )
             else:
                 self.events.log(f"Kick claim failed for {drop.name}: {e}", platform="kick", level="warn")
+        finally:
+            self._claiming_drop_keys.discard(supp_key)
         return False
 
     async def claim_all_ready(self) -> int:

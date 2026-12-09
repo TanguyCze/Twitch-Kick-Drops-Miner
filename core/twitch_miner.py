@@ -384,6 +384,8 @@ class TwitchMiner:
         self._watch_session_started_at: float = 0.0
         self._watch_last_progress_at: float = 0.0
         self._watch_last_progress_total: int = 0
+        self._claimed_drop_ids: set[str] = set()
+        self._claiming_drop_ids: set[str] = set()
 
     def _is_channel_stalled(self, username: str) -> bool:
         key = (username or "").lower().strip()
@@ -619,6 +621,10 @@ class TwitchMiner:
         self.state.status = MinerStatus.AUTH_REQUIRED
         self.state.status_message = "Authentication required"
         self.campaigns.clear()
+        self._drops_by_id.clear()
+        self._campaigns_by_id.clear()
+        self._claimed_drop_ids.clear()
+        self._claiming_drop_ids.clear()
         self._emit_state()
         self.events.log("Logged out of Twitch.", platform="twitch")
 
@@ -1067,31 +1073,49 @@ class TwitchMiner:
                     claim_id: Optional[str] = None
                     is_claimed = False
                     cur_mins = 0
+                    prev_drop = self._drops_by_id.get(did)
                     if "self" in d_raw and isinstance(d_raw["self"], dict):
                         self_edge = d_raw["self"]
                         claim_id = self_edge.get("dropInstanceID")
                         is_claimed = bool(self_edge.get("isClaimed", False))
                         cur_mins = int(self_edge.get("currentMinutesWatched") or 0)
-                    else:
-                        # Preserve any existing in-memory progress if we already tracked this drop
-                        prev_drop = self._drops_by_id.get(did)
                         if prev_drop:
-                            cur_mins = prev_drop.current_minutes
-                            is_claimed = prev_drop.is_claimed
-                            claim_id = prev_drop.claim_id
+                            cur_mins = max(cur_mins, prev_drop.current_minutes)
+                            if prev_drop.is_claimed:
+                                is_claimed = True
+                            if not claim_id and prev_drop.claim_id:
+                                claim_id = prev_drop.claim_id
+                    elif prev_drop:
+                        cur_mins = prev_drop.current_minutes
+                        is_claimed = prev_drop.is_claimed
+                        claim_id = prev_drop.claim_id
+
+                    if did in self._claimed_drop_ids or (
+                        claim_id and str(claim_id) in self._claimed_drop_ids
+                    ):
+                        is_claimed = True
 
                     if not is_claimed and b_ids:
                         if any(bid in camp_earned_benefits for bid in b_ids):
                             is_claimed = True
-                        elif "self" not in d_raw and d_start and d_end:
+                        elif (
+                            d_start
+                            and d_end
+                            and ("self" not in d_raw or bool(claim_id) or (req_mins > 0 and cur_mins >= req_mins))
+                        ):
                             awarded_dts = [
                                 claimed_benefits[bid] for bid in b_ids if bid in claimed_benefits
                             ]
-                            if awarded_dts and all(d_start <= dt < d_end for dt in awarded_dts):
+                            if len(awarded_dts) == len(b_ids) and all(
+                                d_start <= dt <= d_end + timedelta(hours=24) for dt in awarded_dts
+                            ):
                                 is_claimed = True
 
                     if is_claimed:
                         cur_mins = req_mins
+                        self._claimed_drop_ids.add(did)
+                        if claim_id:
+                            self._claimed_drop_ids.add(str(claim_id))
 
                     can_claim = bool(
                         claim_id
@@ -1220,11 +1244,19 @@ class TwitchMiner:
                         drop.claim_id = str(new_claim_id)
                         changed = True
 
-                    if new_claimed and not drop.is_claimed:
-                        drop.is_claimed = True
-                        drop.can_claim = False
-                        drop.current_minutes = drop.required_minutes
-                        changed = True
+                    if (
+                        new_claimed
+                        or drop.id in self._claimed_drop_ids
+                        or (drop.claim_id and drop.claim_id in self._claimed_drop_ids)
+                    ):
+                        self._claimed_drop_ids.add(drop.id)
+                        if drop.claim_id:
+                            self._claimed_drop_ids.add(drop.claim_id)
+                        if not drop.is_claimed:
+                            drop.is_claimed = True
+                            drop.can_claim = False
+                            drop.current_minutes = drop.required_minutes
+                            changed = True
                     elif not drop.is_claimed:
                         if new_mins > drop.current_minutes:
                             drop.current_minutes = new_mins
@@ -1246,45 +1278,69 @@ class TwitchMiner:
             pass
 
     async def claim_drop(self, drop: DropReward) -> bool:
-        if drop.is_claimed:
-            return True
+        if (
+            drop.is_claimed
+            or drop.id in self._claimed_drop_ids
+            or (drop.claim_id and drop.claim_id in self._claimed_drop_ids)
+        ):
+            drop.is_claimed = True
+            drop.can_claim = False
+            drop.current_minutes = drop.required_minutes
+            return False
+        if drop.id in self._claiming_drop_ids:
+            return False
         if not drop.claim_id:
             if self.state.user_id and drop.current_minutes >= drop.required_minutes > 0:
                 drop.claim_id = f"{self.state.user_id}#{drop.campaign_id}#{drop.id}"
             else:
                 return False
 
+        self._claiming_drop_ids.add(drop.id)
         try:
             resp = await self.gql_request(
                 make_gql("ClaimDrop", {"input": {"dropInstanceID": drop.claim_id}})
             )
             data = (resp or {}).get("data") or {}
             claim_node = data.get("claimDropRewards")
-            if claim_node and claim_node.get("status") in (
+            status = str((claim_node or {}).get("status") or "")
+            if status in (
                 "ELIGIBLE_FOR_ALL",
                 "DROP_INSTANCE_ALREADY_CLAIMED",
             ):
                 drop.is_claimed = True
                 drop.can_claim = False
                 drop.current_minutes = drop.required_minutes
-                self.state.drops_claimed_session += 1
-                rec = self.config.record_claim(
+                self._claimed_drop_ids.add(drop.id)
+                if drop.claim_id:
+                    self._claimed_drop_ids.add(drop.claim_id)
+                if status == "DROP_INSTANCE_ALREADY_CLAIMED":
+                    self._update_active_drop_state()
+                    self.events.emit("campaigns_updated", {"platform": "twitch"})
+                    self._emit_state()
+                    return False
+
+                rec, created = self.config.record_claim(
                     Platform.TWITCH,
                     drop.campaign_name,
                     drop.game_name,
                     drop.name,
                     drop.image_url,
+                    campaign_id=drop.campaign_id,
+                    drop_id=drop.id,
                 )
-                self.events.log(
-                    f"🎁 Claimed Twitch Drop: {drop.name} ({drop.game_name})!",
-                    platform="twitch",
-                    category="claim",
-                )
-                self.events.emit("claim", rec.model_dump(mode="json"))
+                if created:
+                    self.state.drops_claimed_session += 1
+                    self.events.log(
+                        f"🎁 Claimed Twitch Drop: {drop.name} ({drop.game_name})!",
+                        platform="twitch",
+                        category="claim",
+                    )
+                    self.events.emit("claim", rec.model_dump(mode="json"))
+                self._update_active_drop_state()
                 self.events.emit("campaigns_updated", {"platform": "twitch"})
                 self._emit_state()
                 camp = self._campaigns_by_id.get(drop.campaign_id)
-                if camp and camp.finished:
+                if created and camp and camp.finished:
                     self.events.emit(
                         "campaign_completed",
                         {
@@ -1295,9 +1351,11 @@ class TwitchMiner:
                             "image_url": camp.image_url,
                         },
                     )
-                return True
+                return created
         except Exception as e:
             self.events.log(f"Error claiming Twitch drop {drop.name}: {e}", platform="twitch", level="warn")
+        finally:
+            self._claiming_drop_ids.discard(drop.id)
         return False
 
     async def claim_all_ready(self) -> int:

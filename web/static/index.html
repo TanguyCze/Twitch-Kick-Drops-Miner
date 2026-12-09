@@ -1852,14 +1852,31 @@
             if (appState.logs.length > 300) appState.logs.shift();
             renderLogs();
           } else if (msg.type === 'claim') {
-            appState.claims.unshift(msg.data);
-            renderClaims();
-            document.getElementById('stat-total-claims').innerText = `${appState.claims.length} rewards`;
-            showToast(`🎁 Claimed ${msg.data.reward_name} (${msg.data.game_name})!`, 'claim');
-            if (browserNotifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-              new Notification(`🎁 ${(msg.data.platform || '').toUpperCase()} Drop Claimed!`, {
-                body: `${msg.data.reward_name} — ${msg.data.game_name}`,
-              });
+            const incoming = msg.data || {};
+            const norm = (v) => String(v || '').trim().toLowerCase();
+            const inDid = norm(incoming.drop_id);
+            const alreadyExists = (appState.claims || []).some(c => {
+              if (!c) return false;
+              if (incoming.id && c.id === incoming.id) return true;
+              if (norm(c.platform) !== norm(incoming.platform)) return false;
+              const cDid = norm(c.drop_id);
+              if (cDid && inDid) return cDid === inDid;
+              return (
+                norm(c.campaign_name) === norm(incoming.campaign_name) &&
+                norm(c.game_name) === norm(incoming.game_name) &&
+                norm(c.reward_name) === norm(incoming.reward_name)
+              );
+            });
+            if (!alreadyExists) {
+              appState.claims.unshift(incoming);
+              renderClaims();
+              document.getElementById('stat-total-claims').innerText = `${appState.claims.length} rewards`;
+              showToast(`🎁 Claimed ${incoming.reward_name} (${incoming.game_name})!`, 'claim');
+              if (browserNotifEnabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                new Notification(`🎁 ${(incoming.platform || '').toUpperCase()} Drop Claimed!`, {
+                  body: `${incoming.reward_name} — ${incoming.game_name}`,
+                });
+              }
             }
           } else if (msg.type === 'config_updated') {
             appState.config = msg.data;

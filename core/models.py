@@ -255,6 +255,8 @@ class ClaimRecord(BaseModel):
     game_name: str
     reward_name: str
     image_url: str = ""
+    campaign_id: str = ""
+    drop_id: str = ""
     claimed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 

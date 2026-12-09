@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from datetime import timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -134,7 +135,37 @@ class AppConfig:
             try:
                 with open(CLAIMS_PATH, "r", encoding="utf-8") as f:
                     raw_claims = json.load(f)
-                self.claims = [ClaimRecord(**c) for c in raw_claims[:200]]
+                parsed_claims: list[ClaimRecord] = []
+                if isinstance(raw_claims, list):
+                    for c in raw_claims:
+                        if not isinstance(c, dict):
+                            continue
+                        try:
+                            parsed_claims.append(ClaimRecord(**c))
+                        except Exception:
+                            pass
+                deduped: list[ClaimRecord] = []
+                for rec in sorted(parsed_claims, key=self._claim_sort_ts):
+                    existing = next((d for d in deduped if self._claims_match(d, rec)), None)
+                    if existing is None:
+                        deduped.append(rec)
+                    else:
+                        if not existing.drop_id and rec.drop_id:
+                            existing.drop_id = rec.drop_id
+                        if not existing.campaign_id and rec.campaign_id:
+                            existing.campaign_id = rec.campaign_id
+                        if not existing.image_url and rec.image_url:
+                            existing.image_url = rec.image_url
+                deduped.sort(key=self._claim_sort_ts, reverse=True)
+                self.claims = deduped[:200]
+                if len(self.claims) != len(parsed_claims):
+                    try:
+                        _atomic_write_json(
+                            CLAIMS_PATH,
+                            [c.model_dump(mode="json") for c in self.claims],
+                        )
+                    except Exception:
+                        pass
             except Exception:
                 self.claims = []
 
@@ -166,6 +197,31 @@ class AppConfig:
     def save_credentials(self) -> None:
         _atomic_write_json(CREDENTIALS_PATH, self.credentials)
 
+    @staticmethod
+    def _claim_sort_ts(rec: ClaimRecord) -> float:
+        dt = rec.claimed_at
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+
+    @staticmethod
+    def _claims_match(a: ClaimRecord, b: ClaimRecord) -> bool:
+        if a.platform != b.platform:
+            return False
+        a_did = (a.drop_id or "").strip().lower()
+        b_did = (b.drop_id or "").strip().lower()
+        if a_did and b_did:
+            return a_did == b_did
+        return (
+            a.campaign_name.strip().lower(),
+            a.game_name.strip().lower(),
+            a.reward_name.strip().lower(),
+        ) == (
+            b.campaign_name.strip().lower(),
+            b.game_name.strip().lower(),
+            b.reward_name.strip().lower(),
+        )
+
     def record_claim(
         self,
         platform: Platform,
@@ -173,7 +229,9 @@ class AppConfig:
         game_name: str,
         reward_name: str,
         image_url: str = "",
-    ) -> ClaimRecord:
+        campaign_id: str = "",
+        drop_id: str = "",
+    ) -> tuple[ClaimRecord, bool]:
         rec = ClaimRecord(
             id=str(uuid.uuid4()),
             platform=platform,
@@ -181,14 +239,38 @@ class AppConfig:
             game_name=game_name,
             reward_name=reward_name,
             image_url=image_url,
+            campaign_id=campaign_id,
+            drop_id=drop_id,
         )
+        for existing in self.claims:
+            if self._claims_match(existing, rec):
+                changed = False
+                if not existing.drop_id and rec.drop_id:
+                    existing.drop_id = rec.drop_id
+                    changed = True
+                if not existing.campaign_id and rec.campaign_id:
+                    existing.campaign_id = rec.campaign_id
+                    changed = True
+                if not existing.image_url and rec.image_url:
+                    existing.image_url = rec.image_url
+                    changed = True
+                if changed:
+                    try:
+                        _atomic_write_json(
+                            CLAIMS_PATH,
+                            [c.model_dump(mode="json") for c in self.claims],
+                        )
+                    except Exception:
+                        pass
+                return existing, False
+
         self.claims.insert(0, rec)
         self.claims = self.claims[:200]
         try:
             _atomic_write_json(CLAIMS_PATH, [c.model_dump(mode="json") for c in self.claims])
         except Exception:
             pass
-        return rec
+        return rec, True
 
     def clear_claims(self) -> None:
         self.claims = []
