@@ -20,6 +20,15 @@ from core.orchestrator import MinerOrchestrator
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 orchestrator = MinerOrchestrator()
 WEB_PASSWORD = os.environ.get("WEB_PASSWORD", "").strip()
+_LOGIN_FAILURES: dict[str, list[float]] = {}
+_LOGIN_MAX_ATTEMPTS = 5
+_LOGIN_WINDOW_SECONDS = 300
+
+
+def _get_client_ip(request: Request) -> str:
+    if request.client and request.client.host:
+        return str(request.client.host)
+    return "unknown"
 
 
 def _expected_web_token() -> str:
@@ -80,7 +89,15 @@ LOGIN_PAGE_HTML = """<!DOCTYPE html>
         body: JSON.stringify({ password: document.getElementById('pw').value })
       });
       if (res.ok) { location.href = '/'; }
-      else { err.innerText = 'Incorrect password.'; err.style.display = 'block'; }
+      else {
+        let msg = 'Incorrect password.';
+        try {
+          const data = await res.json();
+          if (data && data.detail) msg = data.detail;
+        } catch (_) {}
+        err.innerText = msg;
+        err.style.display = 'block';
+      }
     }
   </script>
 </body>
@@ -105,20 +122,38 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+def _apply_security_headers(resp: Response, *, no_store: bool = False) -> Response:
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    if no_store:
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
 @app.middleware("http")
 async def web_auth_middleware(request: Request, call_next):
-    if not WEB_PASSWORD:
-        return await call_next(request)
-    if request.url.path in ("/login", "/api/web-auth/login", "/api/web-auth/logout", "/api/health", "/favicon.ico"):
-        return await call_next(request)
-    if _is_web_authenticated(
-        request.cookies.get("miner_session"),
-        request.headers.get("X-Miner-Password"),
+    path = request.url.path
+    is_api = path.startswith("/api/")
+    if (
+        not WEB_PASSWORD
+        or path in ("/login", "/api/web-auth/login", "/api/web-auth/logout", "/api/health", "/favicon.ico")
+        or _is_web_authenticated(
+            request.cookies.get("miner_session"),
+            request.headers.get("X-Miner-Password"),
+        )
     ):
-        return await call_next(request)
-    if request.url.path.startswith("/api/"):
-        return JSONResponse(status_code=401, content={"detail": "Web UI password required"})
-    return RedirectResponse(url="/login", status_code=302)
+        response = await call_next(request)
+        return _apply_security_headers(response, no_store=is_api or path == "/login")
+    if is_api:
+        return _apply_security_headers(
+            JSONResponse(status_code=401, content={"detail": "Web UI password required"}),
+            no_store=True,
+        )
+    return _apply_security_headers(
+        RedirectResponse(url="/login", status_code=302),
+        no_store=True,
+    )
 
 
 # --- Request Schemas ---
@@ -200,16 +235,58 @@ class SettingsUpdateRequest(BaseModel):
 
 # --- Routes ---
 @app.get("/login")
-async def login_page() -> HTMLResponse:
+async def login_page(request: Request) -> Response:
+    if not WEB_PASSWORD or _is_web_authenticated(
+        request.cookies.get("miner_session"),
+        request.headers.get("X-Miner-Password"),
+    ):
+        return RedirectResponse(url="/", status_code=302)
     return HTMLResponse(LOGIN_PAGE_HTML)
 
 
 @app.post("/api/web-auth/login")
-async def web_auth_login(req: WebLoginRequest, response: Response) -> dict[str, Any]:
+async def web_auth_login(
+    req: WebLoginRequest, request: Request, response: Response
+) -> dict[str, Any]:
     if not WEB_PASSWORD:
         return {"ok": True}
+    ip = _get_client_ip(request)
+    now = time.time()
+    recent = [ts for ts in _LOGIN_FAILURES.get(ip, []) if now - ts < _LOGIN_WINDOW_SECONDS]
+    if recent:
+        _LOGIN_FAILURES[ip] = recent
+    else:
+        _LOGIN_FAILURES.pop(ip, None)
+
+    if len(recent) >= _LOGIN_MAX_ATTEMPTS:
+        retry_after = max(1, int(_LOGIN_WINDOW_SECONDS - (now - recent[0])))
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed attempts. Try again in {retry_after}s.",
+        )
+
     if not hmac.compare_digest(req.password.strip(), WEB_PASSWORD):
-        raise HTTPException(status_code=401, detail="Invalid dashboard password")
+        recent.append(now)
+        _LOGIN_FAILURES[ip] = recent
+        if len(_LOGIN_FAILURES) > 500:
+            stale_ips = [
+                k
+                for k, timestamps in _LOGIN_FAILURES.items()
+                if not timestamps or (now - timestamps[-1]) >= _LOGIN_WINDOW_SECONDS
+            ]
+            for k in stale_ips:
+                _LOGIN_FAILURES.pop(k, None)
+            if len(_LOGIN_FAILURES) > 500:
+                oldest_ip = min(_LOGIN_FAILURES, key=lambda k: _LOGIN_FAILURES[k][-1])
+                _LOGIN_FAILURES.pop(oldest_ip, None)
+        orchestrator.events.log(
+            f"Failed dashboard login attempt from {ip}",
+            platform="system",
+            level="warn",
+        )
+        raise HTTPException(status_code=401, detail="Incorrect password.")
+
+    _LOGIN_FAILURES.pop(ip, None)
     response.set_cookie(
         key="miner_session",
         value=_expected_web_token(),
